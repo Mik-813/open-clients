@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "id": "mik.open-clients",
+  "name": "Open clients hotbar",
+  "version": "1.0.0",
+  "author": "mik",
+  "description": "Dynamic per-client slots for current-workspace Hyprland clients",
+  "kinds": ["service"],
+  "entryPoints": { "service": "OpenClients.qml" }
+}
