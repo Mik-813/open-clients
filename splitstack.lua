@@ -1,0 +1,375 @@
+-- splitstack.lua — a "monocle + master" custom layout for Hyprland (Lua config, 0.55+)
+--
+--   * Default: every window fills the whole work area (monocle).
+--   * split   (SUPER+X, not split yet): a pane opens on the right and takes the focused
+--             window. All the other windows stack on the left, each filling the left pane.
+--   * split   (SUPER+X, already split): swap the two visible windows (left <-> right).
+--   * unsplit (SUPER+Z): back to full-screen monocle.
+--   * With fewer than two windows the split always resolves by itself.
+--
+-- Register: require("splitstack") somewhere in hyprland.lua, then
+--           hl.config({ general = { layout = "lua:splitstack" } })
+
+local M = {}
+
+local cfg = {
+    ratio = 0.5,  -- width of the LEFT pane when split (0.1 .. 0.9)
+    -- Hyprland hit-tests overlapping tiled windows bottom-most first, so stacked
+    -- windows that share one box make the mouse pick (and raise) the wrong one.
+    -- With park = true only the visible window of each pane occupies it; the rest
+    -- are moved off-screen. Set park = false to get the old overlapping behaviour.
+    park  = true,
+}
+
+-- X11 coordinates are int16, so keep parked windows comfortably inside +-32767.
+local PARK_OFFSET = 24000
+
+function M.setup(user)
+    for k, v in pairs(user or {}) do cfg[k] = v end
+end
+
+---------------------------------------------------------------------------
+-- State. The layout API hands us a fresh target list on every recalculate
+-- and remembers nothing, so everything persistent lives here, keyed by
+-- workspace id and (inside) by window stable_id.
+---------------------------------------------------------------------------
+-- st = {
+--   split = bool,
+--   right = id|nil,   window in the right pane (only while split)
+--   top   = id|nil,   window currently visible in the left pane / monocle
+--   order = {ids},    windows in the order they were first seen
+--   mru   = {ids},    most recently focused first
+--   set   = {id=true},
+--   ratio = number|nil
+-- }
+local S = {}
+
+local function state(key)
+    if not S[key] then
+        S[key] = { split = false, order = {}, mru = {}, set = {} }
+    end
+    return S[key]
+end
+
+local function win_id(w)
+    if not w then return nil end
+    return w.stable_id or w.address
+end
+
+local function target_id(t) return win_id(t.window) end
+
+local function index_of(list, id)
+    for i, v in ipairs(list) do
+        if v == id then return i end
+    end
+end
+
+local function touch(st, id)
+    local i = index_of(st.mru, id)
+    if i then table.remove(st.mru, i) end
+    table.insert(st.mru, 1, id)
+end
+
+local function first_mru(st, pred)
+    for _, id in ipairs(st.mru) do
+        if pred(id) then return id end
+    end
+end
+
+-- All targets of one recalculate belong to one workspace.
+local function ws_key(ctx)
+    for _, t in ipairs(ctx.targets) do
+        local w = t.window
+        if w then
+            local ok, id = pcall(function() return w.workspace.id end)
+            if ok and id ~= nil then return id end
+        end
+    end
+end
+
+local function active_id(ctx)
+    if hl.get_active_window then
+        local ok, w = pcall(hl.get_active_window)
+        if ok and w then return win_id(w) end
+    end
+    for _, t in ipairs(ctx.targets) do
+        if t.window and t.window.active then return target_id(t) end
+    end
+end
+
+local function focus(target)
+    if target and target.window then
+        hl.dispatch(hl.dsp.focus({ window = target.window }))
+    end
+end
+
+-- Tiled windows in the same pane overlap; focus normally raises, but after a
+-- swap the window that moved into the stack may not be focused, so raise it.
+local function raise(target)
+    if cfg.park then return end -- nothing overlaps when parking
+    if target and target.window then
+        pcall(function()
+            hl.dispatch(hl.dsp.window.alter_zorder({ mode = "top", window = target.window }))
+        end)
+    end
+end
+
+---------------------------------------------------------------------------
+-- Reconcile state with the live target list, auto-resolve the split.
+---------------------------------------------------------------------------
+local function refresh(ctx, st, aid, sync_active_top)
+    local present = {}
+    for _, t in ipairs(ctx.targets) do
+        local id = target_id(t)
+        if id ~= nil then present[id] = t end
+    end
+
+    -- prune closed windows
+    local function keep(list)
+        local out = {}
+        for _, id in ipairs(list) do
+            if present[id] then out[#out + 1] = id end
+        end
+        return out
+    end
+    st.order, st.mru = keep(st.order), keep(st.mru)
+    st.set = {}
+    for _, id in ipairs(st.order) do st.set[id] = true end
+
+    -- register new windows (they are about to receive focus)
+    local fresh = {}
+    for _, t in ipairs(ctx.targets) do
+        local id = target_id(t)
+        if id ~= nil and not st.set[id] then
+            st.set[id] = true
+            st.order[#st.order + 1] = id
+            touch(st, id)
+            fresh[#fresh + 1] = id
+        end
+    end
+
+    -- A map-time recalculate still reports the PREVIOUS window as active, so
+    -- only trust `aid` on passes that did not add a window.
+    local trust_active = (#fresh == 0 and aid ~= nil and present[aid] ~= nil)
+    if trust_active then touch(st, aid) end
+
+    -- Fewer than two windows: the split always resolves.
+    if #st.order < 2 then
+        st.split, st.right = false, nil
+    elseif st.split and (st.right == nil or not present[st.right]) then
+        -- The singular right-pane window closed: return to monocle instead
+        -- of promoting another stacked window into the right pane.
+        st.split, st.right = false, nil
+    end
+
+    local function in_stack(id) return not (st.split and id == st.right) end
+
+    -- which window is visible in the left pane / monocle
+    if #fresh > 0 then
+        for i = #fresh, 1, -1 do
+            if in_stack(fresh[i]) then st.top = fresh[i]; break end
+        end
+    elseif sync_active_top and trust_active and in_stack(aid) then
+        -- Only command handlers should derive the visible stack member from
+        -- get_active_window(). During ordinary relayouts that value can lag or
+        -- refer to keyboard focus rather than the window the pointer selected.
+        -- The window.active event handler is authoritative for focus changes.
+        st.top = aid
+    end
+    if st.top == nil or not present[st.top] or not in_stack(st.top) then
+        st.top = first_mru(st, in_stack)
+    end
+
+    return present
+end
+
+---------------------------------------------------------------------------
+-- Geometry
+---------------------------------------------------------------------------
+local function box(x, y, w, h) return { x = x, y = y, w = w, h = h } end
+
+local function place_all(ctx, st)
+    local a = ctx.area
+    local lw = math.floor(a.w * (st.ratio or cfg.ratio) + 0.5)
+    for _, t in ipairs(ctx.targets) do
+        local id = target_id(t)
+        local in_right = st.split and id ~= nil and id == st.right
+
+        local pane
+        if not st.split then
+            pane = box(a.x, a.y, a.w, a.h)           -- monocle: whole area
+        elseif in_right then
+            pane = box(a.x + lw, a.y, a.w - lw, a.h) -- right pane
+        else
+            pane = box(a.x, a.y, lw, a.h)            -- left pane (stack)
+        end
+
+        -- Only one window per pane is visible. The others are parked off-screen
+        -- (same size, so apps are not resized) so the pointer can't land on them.
+        local hidden = cfg.park and st.top ~= nil and id ~= nil
+            and not in_right and id ~= st.top
+        if hidden then
+            t:place(box(-PARK_OFFSET - pane.w, pane.y, pane.w, pane.h))
+        else
+            t:place(pane)
+        end
+    end
+end
+
+---------------------------------------------------------------------------
+-- Layout messages: hl.dsp.layout("<msg>")
+---------------------------------------------------------------------------
+local function on_message(ctx, msg)
+    local key = ws_key(ctx)
+    if key == nil then return end
+    local st = state(key)
+    local aid = active_id(ctx)
+    local cmd, arg = tostring(msg):match("^%s*(%S+)%s*(.-)%s*$")
+
+    -- A deferred "refresh" is requested by window.active. Do not then
+    -- overwrite the event's window choice with a possibly stale active id.
+    local sync_active_top = cmd ~= "refresh"
+    local present = refresh(ctx, st, sync_active_top and aid or nil, sync_active_top)
+
+    if cmd == "split" then
+        if #st.order < 2 then return end
+        if not st.split then
+            -- open the right pane with the focused window
+            st.split = true
+            st.right = (aid ~= nil and present[aid]) and aid or st.mru[1]
+            st.top = first_mru(st, function(id) return id ~= st.right end)
+        else
+            -- swap the two visible windows
+            local old_right, old_top = st.right, st.top
+            if old_right and old_top then
+                st.right, st.top = old_top, old_right
+                raise(present[old_right])
+            end
+        end
+
+    elseif cmd == "unsplit" then
+        if st.split then
+            st.split, st.right = false, nil
+            -- the focused window is the one that should stay visible
+            if aid ~= nil and present[aid] then st.top = aid end
+            raise(present[st.top])
+        end
+
+    elseif cmd == "cyclenext" or cmd == "cycleprev" then
+        -- cycles through the windows of the left pane (all windows if not split)
+        local ring = {}
+        for _, id in ipairs(st.order) do
+            if not (st.split and id == st.right) then ring[#ring + 1] = id end
+        end
+        if #ring == 0 then return end
+        local i = index_of(ring, st.top) or 0
+        local step = (cmd == "cyclenext") and 1 or -1
+        local nxt = ring[((i - 1 + step) % #ring) + 1]
+        st.top = nxt
+        raise(present[nxt])
+        focus(present[nxt])
+
+    elseif cmd == "focus" then
+        -- "focus l" / "focus r": jump between the two panes
+        if not st.split then return end
+        local d = arg:sub(1, 1)
+        if d == "l" then
+            focus(present[st.top])
+        elseif d == "r" then
+            focus(present[st.right])
+        end
+
+    elseif cmd == "ratio" then
+        -- "ratio 0.6" sets, "ratio +0.05" / "ratio -0.05" nudges (left-pane width)
+        local v = tonumber(arg)
+        if not v then return "splitstack: ratio needs a number, e.g. 'ratio 0.6' or 'ratio +0.05'" end
+        local first = arg:sub(1, 1)
+        if first == "+" or first == "-" then v = (st.ratio or cfg.ratio) + v end
+        st.ratio = math.max(0.1, math.min(0.9, v))
+
+    elseif cmd == "refresh" then
+        -- nothing to do: refresh() above already synced state; Hyprland
+        -- recalculates after this callback. Used by the focus watcher below.
+
+    else
+        return "splitstack: unknown message '" .. tostring(msg) .. "'"
+    end
+    -- Hyprland runs recalculate() itself after this callback returns.
+end
+
+---------------------------------------------------------------------------
+-- Registration
+---------------------------------------------------------------------------
+hl.layout.register("splitstack", {
+    recalculate = function(ctx)
+        if #ctx.targets == 0 then return end
+        local key = ws_key(ctx)
+        if key == nil then
+            for _, t in ipairs(ctx.targets) do
+                local a = ctx.area
+                t:place(box(a.x, a.y, a.w, a.h))
+            end
+            return
+        end
+        local st = state(key)
+        -- Keep the visible member selected by window.active. Sampling the
+        -- active window here can be stale during pointer/click focus changes
+        -- and rotate the monocle stack by one window.
+        refresh(ctx, st, nil, false)
+        place_all(ctx, st)
+    end,
+    layout_msg = on_message,
+})
+
+-- Placement depends on which window is visible, so when focus lands on a stack
+-- window that is currently parked (alt-tab via a native dispatcher, a window
+-- asking for attention, ...) bring it into the pane by asking for a relayout.
+local BUILTIN = { dwindle = true, master = true, monocle = true, scrolling = true }
+
+-- False once the workspace has clearly been switched to another layout.
+local function layout_is_ours(key)
+    if not hl.get_workspace then return true end
+    local ok, ws = pcall(hl.get_workspace, key)
+    if not ok or not ws then return false end
+    local okl, tl = pcall(function() return ws.tiled_layout end)
+    if not okl or type(tl) ~= "string" or tl == "" then return true end
+    if tl:find("splitstack", 1, true) then return true end
+    return not (BUILTIN[tl] or tl:sub(1, 4) == "lua:")
+end
+
+local pending = {}
+local function request_relayout(key)
+    if pending[key] or not hl.timer then return end
+    pending[key] = true
+    -- deferred so we never re-enter the compositor from inside its focus event
+    hl.timer(function()
+        pending[key] = nil
+        pcall(function()
+            if not layout_is_ours(key) then S[key] = nil; return end
+            local aw = hl.get_active_workspace and hl.get_active_workspace()
+            if aw and aw.id == key then
+                hl.dispatch(hl.dsp.layout("refresh"))
+            end
+        end)
+    end, { timeout = 1, type = "oneshot" })
+end
+
+hl.on("window.active", function(w)
+    pcall(function()
+        local id = win_id(w)
+        if id == nil then return end
+        for key, st in pairs(S) do
+            if st.set[id] then
+                touch(st, id)
+                local in_stack = not (st.split and id == st.right)
+                if in_stack and st.top ~= id then
+                    st.top = id
+                    request_relayout(key)
+                end
+            end
+        end
+    end)
+end)
+
+M._state = S -- for debugging: hyprctl repl 'return require("splitstack")._state'
+return M

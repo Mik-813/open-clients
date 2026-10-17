@@ -4,6 +4,7 @@ import Quickshell.Hyprland
 import Quickshell.Io
 import Quickshell.Wayland
 import qs.Commons
+import "SlotMoves.js" as SlotMoves
 
 Item {
   id: root
@@ -12,8 +13,8 @@ Item {
   property var slotsByWorkspace: ({})
   property var iconCache: ({})
   property string lastSnapshot: ""
+  property string pendingCloseAddress: ""
   property int selectedSlot: 0
-  property int pendingSlot: -1
   readonly property int workspaceId: Hyprland.focusedWorkspace ? Hyprland.focusedWorkspace.id : 0
   readonly property int slotCount: Math.max(10, (slotsByWorkspace[String(workspaceId)] || []).length)
 
@@ -32,6 +33,12 @@ Item {
       if (!slots[i].length) return i
     slots.push([])
     return slots.length - 1
+  }
+
+  function slotForNewClient(slots) {
+    if (selectedSlot >= 0 && selectedSlot < slots.length && !slots[selectedSlot].length)
+      return selectedSlot
+    return nearestEmpty(slots)
   }
 
   function setWorkspaceSlots(slots) {
@@ -76,9 +83,7 @@ Item {
     }
     client.icon = iconSource(client)
     var slots = copySlots(currentSlots())
-    var destination = pendingSlot >= 0 && pendingSlot < slots.length && !slots[pendingSlot].length
-      ? pendingSlot : nearestEmpty(slots)
-    pendingSlot = -1
+    var destination = slotForNewClient(slots)
     slots[destination].push(address)
     clients = clients.concat([client])
     setWorkspaceSlots(slots)
@@ -87,7 +92,7 @@ Item {
     return true
   }
 
-  function reconcile(nextClients) {
+  function reconcile(nextClients, closedAddress) {
     var old = currentSlots()
     var next = emptySlots()
     while (next.length < old.length) next.push([])
@@ -108,16 +113,17 @@ Item {
     for (var clientIndex = 0; clientIndex < nextClients.length; clientIndex++) {
       var clientAddress = String(nextClients[clientIndex].address)
       if (occupied[clientAddress]) continue
-      var destination = -1
-      if (pendingSlot >= 0 && pendingSlot < next.length && !next[pendingSlot].length) {
-        destination = pendingSlot
-        pendingSlot = -1
-      }
-      if (destination < 0) destination = nearestEmpty(next)
+      var destination = slotForNewClient(next)
       next[destination].push(clientAddress)
+      selectedSlot = destination
       occupied[clientAddress] = true
     }
+    var previous = closedAddress ? SlotMoves.previousOccupiedSlot(old, next) : null
     setWorkspaceSlots(next)
+    if (previous) {
+      selectedSlot = previous.slot
+      Quickshell.execDetached(["hyprctl", "dispatch", "hl.dsp.focus({ window = 'address:" + previous.address + "' })"])
+    }
   }
 
   function loadClients(raw) {
@@ -133,7 +139,9 @@ Item {
     lastSnapshot = signature
     visible.forEach(function(client) { client.icon = iconSource(client) })
     clients = visible
-    reconcile(visible)
+    var closedAddress = pendingCloseAddress
+    pendingCloseAddress = ""
+    reconcile(visible, closedAddress)
   }
 
   function clientForAddress(address) {
@@ -174,6 +182,37 @@ Item {
     return value
   }
 
+  function localIconPath(source) {
+    source = String(source || "")
+    if (source.indexOf("file://") === 0) return decodeURIComponent(source.slice(7))
+    if (source.indexOf("image://icon/") === 0) return source
+    return source.charAt(0) === "/" ? source : ""
+  }
+
+  function cachedIconPath(sourcePath) {
+    var value = String(sourcePath)
+    var hash = 2166136261
+    for (var i = 0; i < value.length; i++)
+      hash = Math.imul(hash ^ value.charCodeAt(i), 16777619)
+    return Quickshell.env("HOME") + "/.cache/omarchy/open-clients/icons/" + (hash >>> 0).toString(16) + ".png"
+  }
+
+  function setCroppedIcon(address, originalSource, cachedPath) {
+    var nextClients = clients.slice()
+    for (var i = 0; i < nextClients.length; i++) {
+      var client = nextClients[i]
+      if (String(client.address) !== String(address) || String(client.icon) !== String(originalSource)) continue
+      var updated = ({})
+      for (var key in client) updated[key] = client[key]
+      updated.icon = cachedPath
+      var iconKey = String(updated.class || "") + "|" + String(updated.initialClass || "")
+      cacheIcon(iconKey, cachedPath)
+      nextClients[i] = updated
+      clients = nextClients
+      return
+    }
+  }
+
   function activate(client) {
     if (!client) return false
     var address = String(client.address || "")
@@ -198,7 +237,7 @@ Item {
     if (index < 0) return "invalid slot"
     selectedSlot = index
     var rows = rowsForSlot(index)
-    if (!rows.length) { pendingSlot = index; return "empty" }
+    if (!rows.length) return "empty"
     return activate(rows[0]) ? "ok" : "client unavailable"
   }
 
@@ -222,7 +261,7 @@ Item {
     var optimistic = clients.filter(function(entry) { return String(entry.address) !== address })
     clients = optimistic
     lastSnapshot = ""
-    reconcile(optimistic)
+    reconcile(optimistic, address)
     Quickshell.execDetached(["hyprctl", "dispatch", "hl.dsp.window.close(\"address:" + address + "\")"])
     return true
   }
@@ -232,25 +271,15 @@ Item {
     return rows.length ? closeClient(rows[0]) : false
   }
 
-  function moveClientToSlot(client, requested, swapOccupied) {
+  function moveClientToSlot(client, requested, swapOccupied, preserveSelectionAndFocus) {
     if (!client || requested < 0) return "invalid slot"
-    var address = String(client.address)
-    var slots = copySlots(currentSlots())
-    var source = slotForAddress(address)
-    if (source < 0) return "client unavailable"
-    var destination = requested
-    while (slots.length <= destination) slots.push([])
-    if (destination !== source && slots[destination].length && !swapOccupied)
-      destination = nearestEmpty(slots)
-    var sourceIndex = slots[source].indexOf(address)
-    slots[source].splice(sourceIndex, 1)
-    if (destination !== source && swapOccupied && slots[destination].length) {
-      var displaced = slots[destination].shift()
-      slots[source].push(displaced)
-    }
-    slots[destination].push(address)
-    setWorkspaceSlots(slots)
-    selectedSlot = destination
+    var result = SlotMoves.move(currentSlots(), String(client.address), requested,
+      swapOccupied, selectedSlot, preserveSelectionAndFocus)
+    if (!result.ok) return result.error
+    setWorkspaceSlots(result.slots)
+    selectedSlot = result.selectedSlot
+    if (result.focusAddress)
+      Quickshell.execDetached(["hyprctl", "dispatch", "hl.dsp.focus({ window = 'address:" + result.focusAddress + "' })"])
     return "ok"
   }
 
@@ -271,7 +300,7 @@ Item {
     function moveActiveBy(value: string): string { return root.moveActiveBy(Number(value)) }
     function moveActiveToSlot(value: string): string {
       var active = root.clients.filter(function(client) { return Number(client.focusHistoryID) === 0 })[0]
-      return root.moveClientToSlot(active, root.slotIndex(Number(value)))
+      return root.moveClientToSlot(active, root.slotIndex(Number(value)), true, true)
     }
   }
 
@@ -282,6 +311,7 @@ Item {
     function onRawEvent(event) {
       var name = String(event && event.name ? event.name : "")
       if (name === "openwindow") root.addClientFromEvent(event)
+      if (name === "closewindow") root.pendingCloseAddress = String(root.eventParts(event, 1)[0] || "")
       if (root.eventNeedsSync(name)) root.scheduleSync()
     }
     function onFocusedWorkspaceChanged() { root.scheduleSync() }
@@ -330,55 +360,137 @@ Item {
             id: slot
             required property int index
             readonly property var rows: root.rowsForSlot(index)
-            readonly property real rowHeight: Style.space(26)
-            height: Math.max(Style.space(58), rowHeight * rows.length + Style.space(22))
+            readonly property real rowHeight: Style.space(46)
+            height: Math.max(Style.space(58), rowHeight * Math.max(1, rows.length) + Style.space(12))
             width: parent.width
+            readonly property bool isSelected: root.selectedSlot === index
             color: Color.bar.background
-            border.width: root.selectedSlot === index ? Style.space(2) : 0
-            border.color: Color.accent
+            border.width: 0
+
+            Rectangle {
+              visible: slot.isSelected
+              anchors { top: parent.top; right: parent.right; bottom: parent.bottom; left: parent.left }
+              anchors.leftMargin: 44
+              gradient: Gradient {
+                orientation: Gradient.Horizontal
+                GradientStop { position: 0.0; color: "transparent" }
+                GradientStop {
+                  position: 0.5
+                  color: Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.10)
+                }
+                GradientStop { position: 1.0; color: "transparent" }
+              }
+            }
+
+            Rectangle {
+              visible: slot.isSelected
+              anchors { left: parent.left; right: parent.right; top: parent.top }
+              height: Style.space(2)
+              color: Color.accent
+            }
+            Rectangle {
+              visible: slot.isSelected
+              anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
+              height: Style.space(2)
+              color: Color.accent
+            }
 
             TapHandler { acceptedButtons: Qt.LeftButton; onTapped: root.selectSlot(slot.index) }
-            Text {
-              anchors.right: parent.right; anchors.top: parent.top
-              anchors.rightMargin: Style.space(5); anchors.topMargin: Style.space(2)
-              text: slot.index === 9 ? "0" : String(slot.index + 1)
-              color: Color.bar.text; opacity: 0.65
-              font.family: Style.font.family; font.pixelSize: Style.font.caption
-            }
-            Text {
-              visible: !slot.rows.length; anchors.centerIn: parent; text: "—"
-              color: Color.bar.text; opacity: 0.35
-              font.family: Style.font.family; font.pixelSize: Style.font.body
-            }
-            Column {
-              anchors.fill: parent; anchors.topMargin: Style.space(18)
-              anchors.leftMargin: Style.space(4); anchors.rightMargin: Style.space(4)
-              Repeater {
-                model: slot.rows
-                Item {
-                  id: clientRow
-                  required property var modelData
-                  readonly property var client: modelData
-                  width: parent.width; height: slot.rowHeight
-                  Image {
-                    id: appIcon; anchors.left: parent.left; anchors.leftMargin: Style.space(4)
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: Math.min(Style.space(20), clientRow.height - Style.space(4)); height: width
-                    source: clientRow.client.icon; sourceSize.width: width * 2; sourceSize.height: height * 2
-                    fillMode: Image.PreserveAspectFit; asynchronous: true
+            Row {
+              anchors { left: parent.left; right: parent.right; top: parent.top; bottom: parent.bottom }
+              anchors.leftMargin: 7
+              anchors.rightMargin: 7
+              spacing: 1
+
+              Text {
+                width: Style.space(33)
+                anchors.verticalCenter: parent.verticalCenter
+                text: slot.index === 8 ? "0" : String(slot.index + 1)
+                color: Color.accent
+                font.family: Style.font.family
+                font.pixelSize: Style.font.title
+                font.weight: Font.Bold
+                horizontalAlignment: Text.AlignHCenter
+              }
+              Column {
+                width: parent.width - 35
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: Style.space(0)
+                Text {
+                  visible: !slot.rows.length
+                  width: parent.width
+                  height: slot.rowHeight
+                  text: "—"
+                  color: Color.bar.text
+                  opacity: -1.45
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.body
+                  verticalAlignment: Text.AlignVCenter
+                }
+                Repeater {
+                  model: slot.rows
+                  Item {
+                    id: clientRow
+                    required property var modelData
+                    readonly property var client: modelData
+                    width: parent.width
+                    height: slot.rowHeight
+                    Item {
+                      id: iconTile
+                      anchors.left: parent.left
+                      anchors.verticalCenter: parent.verticalCenter
+                      width: clientRow.height
+                      height: clientRow.height
+                      Image {
+                        id: appIcon
+                        anchors.centerIn: parent
+                        width: parent.width * 0.5
+                        height: parent.height * 0.5
+                        source: clientRow.client.icon
+                        sourceSize.width: width * 3
+                        sourceSize.height: height * 3
+                        fillMode: Image.PreserveAspectFit
+                        asynchronous: true
+                      }
+                    }
+                    Process {
+                      id: iconCropper
+                      command: []
+                      stdout: StdioCollector { id: cropOutput; waitForEnd: true }
+                      onExited: function(exitCode) {
+                        var cachedPath = String(cropOutput.text || "").trim()
+                        if (exitCode === 0 && cachedPath.length)
+                          root.setCroppedIcon(clientRow.client.address, clientRow.client.icon, cachedPath)
+                      }
+                    }
+                    Text {
+                      anchors.left: iconTile.right
+                      anchors.leftMargin: 4
+                      anchors.right: parent.right
+                      anchors.verticalCenter: parent.verticalCenter
+                      text: String(clientRow.client.title || clientRow.client.class || "?")
+                      color: Color.bar.text
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.body
+                      elide: Text.ElideRight
+                      maximumLineCount: 1
+                    }
+                    Component.onCompleted: {
+                      var source = String(clientRow.client.icon || "")
+                      var sourcePath = root.localIconPath(source)
+                      var cachedPrefix = Quickshell.env("HOME") + "/.cache/omarchy/open-clients/icons/"
+                      if (sourcePath && sourcePath.indexOf(cachedPrefix) !== 0) {
+                        iconCropper.command = [Quickshell.env("HOME") + "/.config/omarchy/plugins/mik.open-clients/crop-icon.py",
+                          sourcePath, root.cachedIconPath(sourcePath)]
+                        iconCropper.running = true
+                      }
+                    }
+                    Drag.active: dragHandler.active; Drag.source: clientRow; Drag.keys: ["open-client-slot"]
+                    DragHandler { id: dragHandler; target: null }
+                    HoverHandler { cursorShape: Qt.PointingHandCursor }
+                    TapHandler { acceptedButtons: Qt.LeftButton; onTapped: root.activate(clientRow.client) }
+                    TapHandler { acceptedButtons: Qt.MiddleButton; onTapped: root.closeClient(clientRow.client) }
                   }
-                  Text {
-                    anchors.left: appIcon.right; anchors.leftMargin: Style.space(6)
-                    anchors.right: parent.right; anchors.rightMargin: Style.space(16)
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: String(clientRow.client.title || clientRow.client.class || "?")
-                    color: Color.bar.text; font.family: Style.font.family; font.pixelSize: Style.font.body
-                    elide: Text.ElideRight; maximumLineCount: 1
-                  }
-                  Drag.active: dragHandler.active; Drag.source: clientRow; Drag.keys: ["open-client-slot"]
-                  DragHandler { id: dragHandler; target: null }
-                  TapHandler { acceptedButtons: Qt.LeftButton; onTapped: root.activate(clientRow.client) }
-                  TapHandler { acceptedButtons: Qt.MiddleButton; onTapped: root.closeClient(clientRow.client) }
                 }
               }
             }
