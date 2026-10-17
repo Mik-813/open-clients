@@ -1,22 +1,23 @@
 .pragma library
 
-function previousOccupiedSlot(oldSlots, nextSlots) {
-  var nextAddresses = ({})
-  for (var slot = 0; slot < nextSlots.length; slot++)
-    for (var index = 0; index < nextSlots[slot].length; index++)
-      nextAddresses[nextSlots[slot][index]] = slot
+function closeWindowCommand(address) {
+  return ["hyprctl", "dispatch", "hl.dsp.window.close({ window = 'address:" + String(address) + "' })"]
+}
 
-  for (var closedSlot = 0; closedSlot < oldSlots.length; closedSlot++) {
-    var removed = oldSlots[closedSlot].some(function(address) { return nextAddresses[address] === undefined })
-    if (!removed) continue
-    for (var offset = 1; offset <= oldSlots.length; offset++) {
-      var previous = (closedSlot - offset + oldSlots.length) % oldSlots.length
-      if (nextSlots[previous] && nextSlots[previous].length)
-        return { slot: previous, address: nextSlots[previous][0] }
-    }
-    return null
+function removeClient(sourceSlots, address) {
+  var slots = sourceSlots.map(function(slot) { return slot.slice() })
+  var removed = false
+  for (var i = 0; i < slots.length; i++) {
+    var index = slots[i].indexOf(address)
+    if (index < 0) continue
+    slots[i].splice(index, 1)
+    removed = true
+    break
   }
-  return null
+  return {
+    removed: removed,
+    slots: removed ? trimTrailingEmptySlots(slots, 10) : slots
+  }
 }
 
 function trimTrailingEmptySlots(slots, minimumSlots) {

@@ -11,6 +11,33 @@ function assertSlots(actual, expected) {
   assert.deepEqual(JSON.parse(JSON.stringify(actual)), expected)
 }
 
+test("middle-click targets only the clicked client for closing, never the focused client", () => {
+  const focused = "0xfocused"
+  const clicked = "0xclicked"
+  const before = [[focused], [clicked]]
+  const result = context.removeClient(before, clicked)
+
+  assert.equal(result.removed, true)
+  assertSlots(result.slots, [[focused], []])
+  assertSlots(before, [[focused], [clicked]])
+  assert.deepEqual(JSON.parse(JSON.stringify(context.closeWindowCommand(clicked))), [
+    "hyprctl", "dispatch", "hl.dsp.window.close({ window = 'address:0xclicked' })"
+  ])
+})
+
+test("removing a client clears trailing empty slots but keeps the first ten", () => {
+  const slots = Array.from({ length: 15 }, () => [])
+  slots[0] = ["client-a"]
+  slots[14] = ["client-b"]
+
+  const removed = context.removeClient(slots, "client-b")
+
+  assert.equal(removed.removed, true)
+  assert.equal(removed.slots.length, 10)
+  assertSlots(removed.slots[0], ["client-a"])
+  assertSlots(slots[14], ["client-b"])
+})
+
 test("SUPER+SHIFT+number swaps, preserves selection, and focuses displaced client", () => {
   const before = [["client-a"], ["client-b"], []]
   const result = context.move(before, "client-a", 1, true, 2, true)
@@ -51,18 +78,4 @@ test("moving up preserves empty slots below a higher occupied slot", () => {
   assert.equal(result.slots.length, 15)
   assertSlots(result.slots.slice(0, 3), [[], [], ["client-a"]])
   assertSlots(result.slots[14], ["client-b"])
-})
-
-test("closing a client focuses the previous occupied slot", () => {
-  const result = context.previousOccupiedSlot(
-    [["client-a"], [], ["client-c"], ["client-d"]],
-    [["client-a"], [], [], ["client-d"]]
-  )
-
-  assert.deepEqual(JSON.parse(JSON.stringify(result)), { slot: 0, address: "client-a" })
-})
-
-test("closing the last client does not focus another window", () => {
-  const result = context.previousOccupiedSlot([["client-a"]], [[]])
-  assert.equal(result, null)
 })

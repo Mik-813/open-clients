@@ -12,8 +12,8 @@ Item {
   property var clients: []
   property var slotsByWorkspace: ({})
   property var iconCache: ({})
+  property var closingAddresses: ({})
   property string lastSnapshot: ""
-  property string pendingCloseAddress: ""
   property int selectedSlot: 0
   readonly property int workspaceId: Hyprland.focusedWorkspace ? Hyprland.focusedWorkspace.id : 0
   readonly property int slotCount: Math.max(10, (slotsByWorkspace[String(workspaceId)] || []).length)
@@ -92,7 +92,7 @@ Item {
     return true
   }
 
-  function reconcile(nextClients, closedAddress) {
+  function reconcile(nextClients) {
     var old = currentSlots()
     var next = emptySlots()
     while (next.length < old.length) next.push([])
@@ -118,19 +118,23 @@ Item {
       selectedSlot = destination
       occupied[clientAddress] = true
     }
-    var previous = closedAddress ? SlotMoves.previousOccupiedSlot(old, next) : null
+    next = SlotMoves.trimTrailingEmptySlots(next, 10)
+    if (selectedSlot >= next.length) selectedSlot = next.length - 1
     setWorkspaceSlots(next)
-    if (previous) {
-      selectedSlot = previous.slot
-      Quickshell.execDetached(["hyprctl", "dispatch", "hl.dsp.focus({ window = 'address:" + previous.address + "' })"])
-    }
   }
 
   function loadClients(raw) {
     var all
     try { all = JSON.parse(String(raw || "[]")) } catch (error) { return }
+    var liveAddresses = ({})
+    all.forEach(function(client) { liveAddresses[String(client.address)] = true })
+    var remainingClosing = ({})
+    for (var closingAddress in closingAddresses)
+      if (liveAddresses[closingAddress]) remainingClosing[closingAddress] = true
+    closingAddresses = remainingClosing
     var visible = all.filter(function(client) {
       return client.mapped && !client.hidden && Number(client.workspace && client.workspace.id) === workspaceId
+        && !closingAddresses[String(client.address)]
     })
     var signature = JSON.stringify([workspaceId, visible.map(function(client) {
       return [client.address, client.title, client.class, client.initialClass, client.focusHistoryID]
@@ -139,9 +143,7 @@ Item {
     lastSnapshot = signature
     visible.forEach(function(client) { client.icon = iconSource(client) })
     clients = visible
-    var closedAddress = pendingCloseAddress
-    pendingCloseAddress = ""
-    reconcile(visible, closedAddress)
+    reconcile(visible)
   }
 
   function clientForAddress(address) {
@@ -258,17 +260,21 @@ Item {
     if (!client) return false
     var address = String(client.address || "")
     if (!clientForAddress(address)) return false
-    var optimistic = clients.filter(function(entry) { return String(entry.address) !== address })
-    clients = optimistic
-    lastSnapshot = ""
-    reconcile(optimistic, address)
-    Quickshell.execDetached(["hyprctl", "dispatch", "hl.dsp.window.close(\"address:" + address + "\")"])
-    return true
-  }
 
-  function closeSlot(index) {
-    var rows = rowsForSlot(index)
-    return rows.length ? closeClient(rows[0]) : false
+    var nextClients = clients.filter(function(entry) { return String(entry.address) !== address })
+    var removed = SlotMoves.removeClient(currentSlots(), address)
+    if (!removed.removed) return false
+    var nextSlots = SlotMoves.trimTrailingEmptySlots(removed.slots, 10)
+
+    var nextClosing = ({})
+    for (var closingAddress in closingAddresses) nextClosing[closingAddress] = true
+    nextClosing[address] = true
+    closingAddresses = nextClosing
+    clients = nextClients
+    setWorkspaceSlots(nextSlots)
+    lastSnapshot = ""
+    Quickshell.execDetached(SlotMoves.closeWindowCommand(address))
+    return true
   }
 
   function moveClientToSlot(client, requested, swapOccupied, preserveSelectionAndFocus) {
@@ -311,7 +317,6 @@ Item {
     function onRawEvent(event) {
       var name = String(event && event.name ? event.name : "")
       if (name === "openwindow") root.addClientFromEvent(event)
-      if (name === "closewindow") root.pendingCloseAddress = String(root.eventParts(event, 1)[0] || "")
       if (root.eventNeedsSync(name)) root.scheduleSync()
     }
     function onFocusedWorkspaceChanged() { root.scheduleSync() }
@@ -405,7 +410,7 @@ Item {
               Text {
                 width: Style.space(33)
                 anchors.verticalCenter: parent.verticalCenter
-                text: slot.index === 8 ? "0" : String(slot.index + 1)
+                text: String(slot.index + 1)
                 color: Color.accent
                 font.family: Style.font.family
                 font.pixelSize: Style.font.title
@@ -489,7 +494,12 @@ Item {
                     DragHandler { id: dragHandler; target: null }
                     HoverHandler { cursorShape: Qt.PointingHandCursor }
                     TapHandler { acceptedButtons: Qt.LeftButton; onTapped: root.activate(clientRow.client) }
-                    TapHandler { acceptedButtons: Qt.MiddleButton; onTapped: root.closeClient(clientRow.client) }
+                    MouseArea {
+                      anchors.fill: parent
+                      acceptedButtons: Qt.MiddleButton
+                      propagateComposedEvents: false
+                      onPressed: root.closeClient(clientRow.client)
+                    }
                   }
                 }
               }
@@ -497,11 +507,6 @@ Item {
             DropArea {
               anchors.fill: parent; keys: ["open-client-slot"]
               onDropped: function(drop) { if (drop.source) root.moveClientToSlot(drop.source.client, slot.index) }
-            }
-            MouseArea {
-              anchors.fill: parent
-              acceptedButtons: Qt.MiddleButton
-              onClicked: root.closeSlot(slot.index)
             }
           }
         }
