@@ -5,13 +5,13 @@ import Quickshell.Io
 import Quickshell.Wayland
 import qs.Commons
 import "SlotMoves.js" as SlotMoves
+import "ClientIcons.js" as ClientIcons
 
 Item {
   id: root
 
   property var clients: []
   property var slotsByWorkspace: ({})
-  property var iconCache: ({})
   property var closingAddresses: ({})
   property string lastSnapshot: ""
   property int selectedSlot: 0
@@ -81,7 +81,7 @@ Item {
       hidden: false,
       focusHistoryID: 0
     }
-    client.icon = iconSource(client)
+    client.icon = ClientIcons.sourceFor(client, DesktopEntries.applications.values || [], Quickshell.iconPath)
     var slots = copySlots(currentSlots())
     var destination = slotForNewClient(slots)
     slots[destination].push(address)
@@ -141,7 +141,9 @@ Item {
     })])
     if (signature === lastSnapshot) return
     lastSnapshot = signature
-    visible.forEach(function(client) { client.icon = iconSource(client) })
+    visible.forEach(function(client) {
+      client.icon = ClientIcons.sourceFor(client, DesktopEntries.applications.values || [], Quickshell.iconPath)
+    })
     clients = visible
     reconcile(visible)
   }
@@ -157,48 +159,6 @@ Item {
     return (slots[index] || []).map(function(address) { return clientForAddress(address) }).filter(function(client) { return client !== null })
   }
 
-  function iconSource(client) {
-    var key = String(client.class || "") + "|" + String(client.initialClass || "")
-    if (iconCache[key] !== undefined) return iconCache[key]
-    var names = [client.class, client.initialClass].filter(function(value) { return value })
-    var entries = DesktopEntries.applications.values || []
-    for (var n = 0; n < names.length; n++) {
-      var candidate = String(names[n]).toLowerCase()
-      for (var i = 0; i < entries.length; i++) {
-        var entry = entries[i]
-        var id = String(entry.id || "").toLowerCase().replace(/\\.desktop$/, "")
-        if ((id === candidate || String(entry.name || "").toLowerCase() === candidate) && entry.icon)
-          return cacheIcon(key, Quickshell.iconPath(String(entry.icon), true))
-      }
-      var icon = Quickshell.iconPath(candidate, true)
-      if (icon) return cacheIcon(key, icon)
-    }
-    return cacheIcon(key, Quickshell.iconPath("application-x-executable", true))
-  }
-
-  function cacheIcon(key, value) {
-    var next = ({})
-    for (var oldKey in iconCache) next[oldKey] = iconCache[oldKey]
-    next[key] = value
-    iconCache = next
-    return value
-  }
-
-  function localIconPath(source) {
-    source = String(source || "")
-    if (source.indexOf("file://") === 0) return decodeURIComponent(source.slice(7))
-    if (source.indexOf("image://icon/") === 0) return source
-    return source.charAt(0) === "/" ? source : ""
-  }
-
-  function cachedIconPath(sourcePath) {
-    var value = String(sourcePath)
-    var hash = 2166136261
-    for (var i = 0; i < value.length; i++)
-      hash = Math.imul(hash ^ value.charCodeAt(i), 16777619)
-    return Quickshell.env("HOME") + "/.cache/omarchy/open-clients/icons/" + (hash >>> 0).toString(16) + ".png"
-  }
-
   function setCroppedIcon(address, originalSource, cachedPath) {
     var nextClients = clients.slice()
     for (var i = 0; i < nextClients.length; i++) {
@@ -207,8 +167,6 @@ Item {
       var updated = ({})
       for (var key in client) updated[key] = client[key]
       updated.icon = cachedPath
-      var iconKey = String(updated.class || "") + "|" + String(updated.initialClass || "")
-      cacheIcon(iconKey, cachedPath)
       nextClients[i] = updated
       clients = nextClients
       return
@@ -440,32 +398,15 @@ Item {
                     readonly property var client: modelData
                     width: parent.width
                     height: slot.rowHeight
-                    Item {
+                    ClientIcon {
                       id: iconTile
                       anchors.left: parent.left
                       anchors.verticalCenter: parent.verticalCenter
                       width: clientRow.height
                       height: clientRow.height
-                      Image {
-                        id: appIcon
-                        anchors.centerIn: parent
-                        width: parent.width * 0.5
-                        height: parent.height * 0.5
-                        source: clientRow.client.icon
-                        sourceSize.width: width * 3
-                        sourceSize.height: height * 3
-                        fillMode: Image.PreserveAspectFit
-                        asynchronous: true
-                      }
-                    }
-                    Process {
-                      id: iconCropper
-                      command: []
-                      stdout: StdioCollector { id: cropOutput; waitForEnd: true }
-                      onExited: function(exitCode) {
-                        var cachedPath = String(cropOutput.text || "").trim()
-                        if (exitCode === 0 && cachedPath.length)
-                          root.setCroppedIcon(clientRow.client.address, clientRow.client.icon, cachedPath)
+                      client: clientRow.client
+                      onIconCropped: function(address, originalSource, cachedPath) {
+                        root.setCroppedIcon(address, originalSource, cachedPath)
                       }
                     }
                     Text {
@@ -479,16 +420,6 @@ Item {
                       font.pixelSize: Style.font.body
                       elide: Text.ElideRight
                       maximumLineCount: 1
-                    }
-                    Component.onCompleted: {
-                      var source = String(clientRow.client.icon || "")
-                      var sourcePath = root.localIconPath(source)
-                      var cachedPrefix = Quickshell.env("HOME") + "/.cache/omarchy/open-clients/icons/"
-                      if (sourcePath && sourcePath.indexOf(cachedPrefix) !== 0) {
-                        iconCropper.command = [Quickshell.env("HOME") + "/.config/omarchy/plugins/mik.open-clients/crop-icon.py",
-                          sourcePath, root.cachedIconPath(sourcePath)]
-                        iconCropper.running = true
-                      }
                     }
                     Drag.active: dragHandler.active; Drag.source: clientRow; Drag.keys: ["open-client-slot"]
                     DragHandler { id: dragHandler; target: null }
