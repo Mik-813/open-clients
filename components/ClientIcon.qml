@@ -1,7 +1,7 @@
 import QtQuick
 import Quickshell
 import Quickshell.Io
-import "ClientIcons.js" as ClientIcons
+import "../lib/ClientIcons.js" as ClientIcons
 
 Item {
   id: root

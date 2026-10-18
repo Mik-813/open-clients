@@ -3,7 +3,7 @@ const fs = require("node:fs")
 const test = require("node:test")
 const vm = require("node:vm")
 
-const source = fs.readFileSync(new URL("./ClientIcons.js", `file://${__dirname}/`), "utf8")
+const source = fs.readFileSync(new URL("../lib/ClientIcons.js", `file://${__dirname}/`), "utf8")
 const icons = {}
 vm.runInNewContext(source.replace(/^\.pragma library\s*/, ""), icons)
 
@@ -70,7 +70,7 @@ test("normalizes local icon sources and builds crop-cache commands", () => {
   assert.equal(icons.shouldCrop(sourcePath, home), true)
   assert.equal(icons.shouldCrop(`${home}/.cache/omarchy/open-clients/icons/cached.png`, home), false)
   assert.deepEqual(JSON.parse(JSON.stringify(icons.cropCommand(sourcePath, home))), [
-    `${home}/.config/omarchy/plugins/mik.open-clients/crop-icon.py`,
+    `${home}/.config/omarchy/plugins/mik.open-clients/scripts/crop-icon.py`,
     sourcePath,
     icons.cachedPath(sourcePath, home)
   ])

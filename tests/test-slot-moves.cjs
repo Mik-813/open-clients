@@ -3,7 +3,7 @@ const fs = require("node:fs")
 const test = require("node:test")
 const vm = require("node:vm")
 
-const source = fs.readFileSync(new URL("./SlotMoves.js", `file://${__dirname}/`), "utf8")
+const source = fs.readFileSync(new URL("../lib/SlotMoves.js", `file://${__dirname}/`), "utf8")
 const context = {}
 vm.runInNewContext(source.replace(/^\.pragma library\s*/, ""), context)
 

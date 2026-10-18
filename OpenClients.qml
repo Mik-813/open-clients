@@ -4,8 +4,9 @@ import Quickshell.Hyprland
 import Quickshell.Io
 import Quickshell.Wayland
 import qs.Commons
-import "SlotMoves.js" as SlotMoves
-import "ClientIcons.js" as ClientIcons
+import "lib/SlotMoves.js" as SlotMoves
+import "lib/ClientIcons.js" as ClientIcons
+import "components" as Components
 
 Item {
   id: root
@@ -398,7 +399,7 @@ Item {
                     readonly property var client: modelData
                     width: parent.width
                     height: slot.rowHeight
-                    ClientIcon {
+                    Components.ClientIcon {
                       id: iconTile
                       anchors.left: parent.left
                       anchors.verticalCenter: parent.verticalCenter
