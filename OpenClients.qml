@@ -705,7 +705,7 @@ Item {
                   anchors.fill: parent
                   anchors.leftMargin: 7
                   anchors.rightMargin: 7
-                  spacing: slot.rows.length ? 1 : Style.space(16)
+                  spacing: slot.rows.length ? 1 : Style.space(20)
 
                   Text {
                     id: slotNumber
