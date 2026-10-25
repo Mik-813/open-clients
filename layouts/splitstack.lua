@@ -58,6 +58,18 @@ local function win_id(w)
     return w.stable_id or w.address
 end
 
+local function addr_for_id(st, id)
+    if not st or id == nil then return nil end
+    if st.id_to_addr and st.id_to_addr[id] then return st.id_to_addr[id] end
+    if st.addr then
+        for a, aid in pairs(st.addr) do
+            if aid == id then return a end
+        end
+    end
+    if type(id) == "string" and id:sub(1, 2):lower() == "0x" then return id end
+    return nil
+end
+
 local function target_id(t) return win_id(t.window) end
 
 local function index_of(list, id)
@@ -157,8 +169,13 @@ local function refresh(ctx, st, aid, sync_active_top)
     end
     st.order, st.mru = keep(st.order), keep(st.mru)
     st.addr = {}
+    st.id_to_addr = {}
     for id, t in pairs(present) do
-        if t.window and t.window.address then st.addr[tostring(t.window.address):lower()] = id end
+        if t.window and t.window.address then
+            local a = tostring(t.window.address):lower()
+            st.addr[a] = id
+            st.id_to_addr[id] = tostring(t.window.address)
+        end
     end
     st.set = {}
     for _, id in ipairs(st.order) do st.set[id] = true end
@@ -479,6 +496,101 @@ hl.on("window.active", function(w)
                 if in_stack and st.top ~= id then
                     st.top = id
                     request_relayout(key)
+                end
+            end
+        end
+    end)
+end)
+
+hl.on("window.close", function(w)
+    pcall(function()
+        local id = win_id(w)
+        local addr = w and w.address and tostring(w.address):lower()
+        if id == nil and addr == nil then return end
+
+        local target_key = nil
+        local ok_ws, ws = pcall(function() return w.workspace and w.workspace.id end)
+        if ok_ws and ws ~= nil and S[ws] then
+            target_key = ws
+        else
+            for key, st in pairs(S) do
+                if (id and st.set[id]) or (addr and st.addr and st.addr[addr]) then
+                    target_key = key
+                    break
+                end
+            end
+        end
+
+        if target_key == nil then return end
+        local st = S[target_key]
+        if not st then return end
+
+        local aw = hl.get_active_window and hl.get_active_window()
+        local was_active = false
+        if aw then
+            local ok_aw, aw_addr = pcall(function() return aw.address and tostring(aw.address):lower() end)
+            local ok_aw_id, aw_id = pcall(function() return win_id(aw) end)
+            if (ok_aw and aw_addr and addr and aw_addr == addr) or (ok_aw_id and aw_id and id and aw_id == id) then
+                was_active = true
+            end
+        end
+
+        local is_right = st.split and ((id and st.right == id) or (addr and st.addr and st.addr[addr] == st.right))
+        local is_top = (id and st.top == id) or (addr and st.addr and st.addr[addr] == st.top)
+        local was_visible = is_right or is_top
+
+        -- Prune closed window from st.order, st.mru, st.set
+        local function prune(list)
+            local out = {}
+            for _, v in ipairs(list) do
+                local match = (id and v == id)
+                if not match and addr and st.addr and st.addr[addr] == v then
+                    match = true
+                end
+                if not match then out[#out + 1] = v end
+            end
+            return out
+        end
+
+        st.order = prune(st.order)
+        st.mru = prune(st.mru)
+        if id then st.set[id] = nil end
+        if addr and st.addr then
+            local aid = st.addr[addr]
+            if aid then st.set[aid] = nil end
+        end
+
+        if is_right then
+            st.split, st.right, st.right_address = false, nil, nil
+            sync_pinned()
+        end
+
+        if #st.order < 2 and st.split then
+            st.split, st.right, st.right_address = false, nil, nil
+            sync_pinned()
+        end
+
+        local active_ws = hl.get_active_workspace and hl.get_active_workspace()
+        local is_active_workspace = not active_ws or (active_ws.id == target_key)
+
+        -- If the closed window was active or visible on the active workspace,
+        -- focus the next window in our focus history (st.mru) to prevent Hyprland's
+        -- fallback from focusing the most recently created window instead.
+        if is_active_workspace and (was_active or was_visible) and not st.hidden_all then
+            local function in_stack(candidate)
+                return not (st.split and candidate == st.right)
+            end
+
+            local nxt = first_mru(st, in_stack)
+            if not nxt and st.split and st.right then
+                nxt = st.right
+            end
+
+            if nxt then
+                st.top = nxt
+                local nxt_addr = addr_for_id(st, nxt)
+                if nxt_addr then
+                    hl.dispatch(hl.dsp.focus({ window = "address:" .. nxt_addr }))
                 end
             end
         end

@@ -10,6 +10,13 @@ os.execute = function(cmd)
     return true
 end
 
+local event_handlers = {}
+local function fire_event(name, ...)
+    for _, fn in ipairs(event_handlers[name] or {}) do
+        fn(...)
+    end
+end
+
 _G.hl = {
     layout = {
         register = function(name, layout)
@@ -33,7 +40,10 @@ _G.hl = {
     get_active_window = function()
         return nil
     end,
-    on = function() end
+    on = function(name, fn)
+        event_handlers[name] = event_handlers[name] or {}
+        table.insert(event_handlers[name], fn)
+    end
 }
 
 local splitstack = dofile("/home/mik/.config/omarchy/plugins/mik.open-clients/layouts/splitstack.lua")
@@ -163,5 +173,20 @@ assert_eq(splitstack._state[1].top, "0x4", "0x4 is visible before closing")
 table.remove(ctx.targets, 4) -- close the visible 0x4
 registered_layout.recalculate(ctx)
 assert_eq(st.top, "0x1", "after closing, the previous window in focus history is shown")
+
+-- 5. Closing active window dispatches focus to the previous window in focus history
+registered_layout.layout_msg(ctx, "history 1 0x1 0x3 0x2")
+_G.hl.get_active_window = function() return { address = "0x1", stable_id = "0x1" } end
+last_dispatch = nil
+fire_event("window.close", { address = "0x1", stable_id = "0x1", workspace = { id = 1 } })
+assert(last_dispatch, "closing active window should dispatch focus")
+assert_eq(last_dispatch.target.window, "address:0x3", "focus must switch to the previous window in focus history")
+assert_eq(st.top, "0x3", "st.top must be updated to the previous window in history")
+
+-- Closing an inactive window must NOT change focus or st.top
+last_dispatch = nil
+fire_event("window.close", { address = "0x2", stable_id = "0x2", workspace = { id = 1 } })
+assert_eq(last_dispatch, nil, "closing an inactive window must not dispatch focus")
+assert_eq(st.top, "0x3", "st.top must remain unchanged when an inactive window closes")
 
 print("All splitstack layout tests passed successfully!")
