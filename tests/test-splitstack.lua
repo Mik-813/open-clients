@@ -1,0 +1,148 @@
+-- Unit tests for splitstack.lua layout logic
+local registered_layout = nil
+local last_dispatch = nil
+local dispatches = {}
+local executed_commands = {}
+
+local orig_execute = os.execute
+os.execute = function(cmd)
+    table.insert(executed_commands, cmd)
+    return true
+end
+
+_G.hl = {
+    layout = {
+        register = function(name, layout)
+            registered_layout = layout
+        end
+    },
+    dispatch = function(cmd)
+        last_dispatch = cmd
+        table.insert(dispatches, cmd)
+    end,
+    dsp = {
+        focus = function(arg)
+            return { type = "focus", target = arg }
+        end,
+        window = {
+            alter_zorder = function(arg)
+                return { type = "alter_zorder", target = arg }
+            end
+        }
+    },
+    get_active_window = function()
+        return nil
+    end,
+    on = function() end
+}
+
+dofile("/home/mik/.config/omarchy/plugins/mik.open-clients/layouts/splitstack.lua")
+
+local function assert_eq(actual, expected, msg)
+    if actual ~= expected then
+        error(string.format("Assertion failed: %s (expected %s, got %s)", msg or "", tostring(expected), tostring(actual)))
+    end
+end
+
+-- Create mock targets and context
+local function make_target(address, ws_id)
+    return {
+        window = {
+            address = address,
+            stable_id = address,
+            workspace = { id = ws_id },
+            active = false
+        },
+        place = function(self, box) end
+    }
+end
+
+local t1 = make_target("0x1", 1)
+local t2 = make_target("0x2", 1)
+local t3 = make_target("0x3", 1)
+
+local ctx = {
+    targets = { t1, t2, t3 },
+    area = { x = 0, y = 0, w = 1920, h = 1080 }
+}
+
+-- Recalculate initially
+registered_layout.recalculate(ctx)
+
+-- 1. Focus t2, then trigger split
+t2.window.active = true
+t1.window.active = false
+t3.window.active = false
+registered_layout.layout_msg(ctx, "split")
+
+-- Window t2 is pinned on the right, but first stack window (t1) must be focused
+assert_eq(last_dispatch.type, "focus", "split should dispatch focus")
+assert_eq(last_dispatch.target.window.address, "0x1", "first window in stack should be focused after split")
+
+-- Check pinned json was created
+local f = io.open("/tmp/omarchy-splitstack-pinned.json", "r")
+assert(f, "pinned json file should exist")
+local content = f:read("*a")
+f:close()
+assert(content:find('"1":"0x2"'), "pinned json should record 0x2 on workspace 1")
+
+-- 2. Triggering split again while already split must focus pinned window (0x2)
+registered_layout.layout_msg(ctx, "split")
+assert_eq(last_dispatch.type, "focus", "second split should dispatch focus")
+assert_eq(last_dispatch.target.window.address, "0x2", "second split must focus the pinned window")
+assert(executed_commands[#executed_commands] and executed_commands[#executed_commands]:find("selectAddress 0x2"),
+    "second split should notify open-clients to select pinned slot via selectAddress")
+
+-- 3. Cycle next should cycle through stack windows only (0x1 and 0x3), skipping pinned (0x2)
+registered_layout.layout_msg(ctx, "cyclenext")
+assert_eq(last_dispatch.target.window.address, "0x3", "cyclenext should advance to 0x3")
+assert(executed_commands[#executed_commands] and executed_commands[#executed_commands]:find("selectAddress 0x3"),
+    "cyclenext should notify open-clients to select slot of 0x3")
+
+registered_layout.layout_msg(ctx, "cyclenext")
+assert_eq(last_dispatch.target.window.address, "0x1", "cyclenext should wrap back to 0x1 without selecting 0x2")
+assert(executed_commands[#executed_commands] and executed_commands[#executed_commands]:find("selectAddress 0x1"),
+    "cyclenext wrapping should notify open-clients to select slot of 0x1")
+
+registered_layout.layout_msg(ctx, "cycleprev")
+assert_eq(last_dispatch.target.window.address, "0x3", "cycleprev should go back to 0x3")
+assert(executed_commands[#executed_commands] and executed_commands[#executed_commands]:find("selectAddress 0x3"),
+    "cycleprev should notify open-clients to select slot of 0x3")
+
+-- 4. Unsplit
+registered_layout.layout_msg(ctx, "unsplit")
+local f2 = io.open("/tmp/omarchy-splitstack-pinned.json", "r")
+local content2 = f2:read("*a")
+f2:close()
+assert(not content2:find('"0x2"'), "pinned json should clear pinned window on unsplit")
+
+-- "visible none" parks every window (bare desktop); "visible <addr>" restores.
+local placements = {}
+for _, t in ipairs(ctx.targets) do
+    t.place = function(self, box) placements[self.window.address] = box end
+end
+
+registered_layout.layout_msg(ctx, "visible none")
+registered_layout.recalculate(ctx)
+for _, addr in ipairs({ "0x1", "0x2", "0x3" }) do
+    assert(placements[addr] and placements[addr].x < 0,
+        "visible none should park " .. addr .. " off-screen")
+end
+
+placements = {}
+registered_layout.layout_msg(ctx, "visible 0x2")
+registered_layout.recalculate(ctx)
+assert(placements["0x2"] and placements["0x2"].x >= 0,
+    "visible <addr> should restore the visible window on-screen")
+
+-- A window opened while the desktop is shown ("visible none") must appear.
+placements = {}
+registered_layout.layout_msg(ctx, "visible none")
+local t4 = make_target("0x4", 1)
+t4.place = function(self, box) placements[self.window.address] = box end
+table.insert(ctx.targets, t4)
+registered_layout.recalculate(ctx)
+assert(placements["0x4"] and placements["0x4"].x >= 0,
+    "a newly opened window must be placed on-screen after visible none")
+
+print("All splitstack layout tests passed successfully!")

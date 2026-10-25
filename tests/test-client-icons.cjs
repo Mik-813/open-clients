@@ -75,3 +75,30 @@ test("normalizes local icon sources and builds crop-cache commands", () => {
     icons.cachedPath(sourcePath, home)
   ])
 })
+
+test("retries resolving fallback icons on client title update and caches the resolved icon", () => {
+  const client = { class: "webapp-custom", initialClass: "", title: "New Tab - Chromium" }
+  const entries = []
+  let lookups = 0
+  const resolve = (name) => {
+    lookups++
+    if (name === "google-gemini") return "/usr/share/icons/hicolor/512x512/apps/google-gemini.png"
+    return ""
+  }
+
+  // 1. Initial lookup with unmatching title: falls back to default icon
+  const initialIcon = icons.sourceFor(client, entries, resolve)
+  assert.equal(initialIcon, "image://icon/application-x-executable")
+
+  // 2. Client title updates to Gemini
+  client.title = "Gemini"
+  const resolvedIcon = icons.sourceFor(client, entries, resolve)
+  assert.equal(resolvedIcon, "/usr/share/icons/hicolor/512x512/apps/google-gemini.png")
+
+  // 3. Subsequent calls return cached resolved icon without re-searching
+  const lookupsAfterResolved = lookups
+  const cachedIcon = icons.sourceFor(client, entries, resolve)
+  assert.equal(cachedIcon, "/usr/share/icons/hicolor/512x512/apps/google-gemini.png")
+  assert.equal(lookups, lookupsAfterResolved)
+})
+

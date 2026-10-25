@@ -114,6 +114,27 @@ local function raise(target)
     end
 end
 
+local function sync_pinned()
+    local t = {}
+    for key, st in pairs(S) do
+        if st.split and st.right_address then
+            t[tostring(key)] = st.right_address
+        end
+    end
+    pcall(function()
+        local f = io.open("/tmp/omarchy-splitstack-pinned.json", "w")
+        if f then
+            local entries = {}
+            for k, v in pairs(t) do
+                table.insert(entries, string.format("%q:%q", k, v))
+            end
+            f:write("{" .. table.concat(entries, ",") .. "}\n")
+            f:close()
+        end
+        os.execute("omarchy-shell mik.open-clients reloadPinned >/dev/null 2>&1 &")
+    end)
+end
+
 ---------------------------------------------------------------------------
 -- Reconcile state with the live target list, auto-resolve the split.
 ---------------------------------------------------------------------------
@@ -150,16 +171,26 @@ local function refresh(ctx, st, aid, sync_active_top)
 
     -- A map-time recalculate still reports the PREVIOUS window as active, so
     -- only trust `aid` on passes that did not add a window.
+    -- A newly opened window must be visible even if the desktop was shown.
+    if #fresh > 0 then st.hidden_all = false end
+
     local trust_active = (#fresh == 0 and aid ~= nil and present[aid] ~= nil)
     if trust_active then touch(st, aid) end
 
     -- Fewer than two windows: the split always resolves.
+    local had_split = st.split
+    local old_addr = st.right_address
     if #st.order < 2 then
-        st.split, st.right = false, nil
+        st.split, st.right, st.right_address = false, nil, nil
     elseif st.split and (st.right == nil or not present[st.right]) then
         -- The singular right-pane window closed: return to monocle instead
         -- of promoting another stacked window into the right pane.
-        st.split, st.right = false, nil
+        st.split, st.right, st.right_address = false, nil, nil
+    elseif st.split and st.right and present[st.right] and present[st.right].window then
+        st.right_address = present[st.right].window.address
+    end
+    if had_split ~= st.split or old_addr ~= st.right_address then
+        sync_pinned()
     end
 
     local function in_stack(id) return not (st.split and id == st.right) end
@@ -195,6 +226,11 @@ local function place_all(ctx, st)
         local id = target_id(t)
         local in_right = st.split and id ~= nil and id == st.right
 
+        -- Selected taskbar slot is empty: park everything so the desktop shows.
+        if st.hidden_all then
+            local a2 = ctx.area
+            t:place(box(-PARK_OFFSET - a2.w, a2.y, a2.w, a2.h))
+        else
         local pane
         if not st.split then
             pane = box(a.x, a.y, a.w, a.h)           -- monocle: whole area
@@ -212,6 +248,7 @@ local function place_all(ctx, st)
             t:place(box(-PARK_OFFSET - pane.w, pane.y, pane.w, pane.h))
         else
             t:place(pane)
+        end
         end
     end
 end
@@ -234,25 +271,49 @@ local function on_message(ctx, msg)
     if cmd == "split" then
         if #st.order < 2 then return end
         if not st.split then
-            -- open the right pane with the focused window
+            -- open the right pane with the focused window (it becomes "pinned")
             st.split = true
             st.right = (aid ~= nil and present[aid]) and aid or st.mru[1]
-            st.top = first_mru(st, function(id) return id ~= st.right end)
+            if present[st.right] and present[st.right].window then
+                st.right_address = present[st.right].window.address
+            end
+            -- focus the first stack window instead of keeping focus on the pinned one
+            local first_in_stack = nil
+            for _, id in ipairs(st.order) do
+                if id ~= st.right then
+                    first_in_stack = id
+                    break
+                end
+            end
+            st.top = first_in_stack or first_mru(st, function(id) return id ~= st.right end)
+            focus(present[st.top])
+            sync_pinned()
+            local stack_addr = (present[st.top] and present[st.top].window and present[st.top].window.address) or (type(st.top) == "string" and st.top)
+            if stack_addr then
+                os.execute(string.format("omarchy-shell -q mik.open-clients selectAddress %s >/dev/null 2>&1 &", stack_addr))
+            end
         else
-            -- swap the two visible windows
-            local old_right, old_top = st.right, st.top
-            if old_right and old_top then
-                st.right, st.top = old_top, old_right
-                raise(present[old_right])
+            -- already split: focus the pinned (right) window and select its taskbar slot
+            focus(present[st.right])
+            local addr = (present[st.right] and present[st.right].window and present[st.right].window.address) or st.right_address
+            if addr then
+                os.execute(string.format("omarchy-shell -q mik.open-clients selectAddress %s >/dev/null 2>&1 &", addr))
+            else
+                os.execute("omarchy-shell -q mik.open-clients selectPinnedSlot >/dev/null 2>&1 &")
             end
         end
 
     elseif cmd == "unsplit" then
         if st.split then
-            st.split, st.right = false, nil
+            st.split, st.right, st.right_address = false, nil, nil
             -- the focused window is the one that should stay visible
             if aid ~= nil and present[aid] then st.top = aid end
             raise(present[st.top])
+            sync_pinned()
+            local addr = (present[st.top] and present[st.top].window and present[st.top].window.address) or (type(st.top) == "string" and st.top)
+            if addr then
+                os.execute(string.format("omarchy-shell -q mik.open-clients selectAddress %s >/dev/null 2>&1 &", addr))
+            end
         end
 
     elseif cmd == "cyclenext" or cmd == "cycleprev" then
@@ -268,6 +329,10 @@ local function on_message(ctx, msg)
         st.top = nxt
         raise(present[nxt])
         focus(present[nxt])
+        local addr = (present[nxt] and present[nxt].window and present[nxt].window.address) or (type(nxt) == "string" and nxt)
+        if addr then
+            os.execute(string.format("omarchy-shell -q mik.open-clients selectAddress %s >/dev/null 2>&1 &", addr))
+        end
 
     elseif cmd == "focus" then
         -- "focus l" / "focus r": jump between the two panes
@@ -275,8 +340,16 @@ local function on_message(ctx, msg)
         local d = arg:sub(1, 1)
         if d == "l" then
             focus(present[st.top])
+            local addr = (present[st.top] and present[st.top].window and present[st.top].window.address) or (type(st.top) == "string" and st.top)
+            if addr then
+                os.execute(string.format("omarchy-shell -q mik.open-clients selectAddress %s >/dev/null 2>&1 &", addr))
+            end
         elseif d == "r" then
             focus(present[st.right])
+            local addr = (present[st.right] and present[st.right].window and present[st.right].window.address) or st.right_address
+            if addr then
+                os.execute(string.format("omarchy-shell -q mik.open-clients selectAddress %s >/dev/null 2>&1 &", addr))
+            end
         end
 
     elseif cmd == "ratio" then
@@ -286,6 +359,15 @@ local function on_message(ctx, msg)
         local first = arg:sub(1, 1)
         if first == "+" or first == "-" then v = (st.ratio or cfg.ratio) + v end
         st.ratio = math.max(0.1, math.min(0.9, v))
+
+    elseif cmd == "visible" then
+        -- "visible none": park every window so the bare desktop shows.
+        -- "visible <addr>": clear the park and keep the given window visible.
+        if arg == "none" or arg == "" then
+            st.hidden_all = true
+        else
+            st.hidden_all = false
+        end
 
     elseif cmd == "refresh" then
         -- nothing to do: refresh() above already synced state; Hyprland
