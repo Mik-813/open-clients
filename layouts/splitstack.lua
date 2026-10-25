@@ -37,8 +37,10 @@ end
 --   split = bool,
 --   right = id|nil,   window in the right pane (only while split)
 --   top   = id|nil,   window currently visible in the left pane / monocle
---   order = {ids},    windows in the order they were first seen
+--   order = {ids},    window order = the taskbar's focus history, most recent
+--                     first (pushed via the "history" message)
 --   mru   = {ids},    most recently focused first
+--   addr  = {addr=id}, address -> id, rebuilt on every refresh
 --   set   = {id=true},
 --   ratio = number|nil
 -- }
@@ -154,6 +156,10 @@ local function refresh(ctx, st, aid, sync_active_top)
         return out
     end
     st.order, st.mru = keep(st.order), keep(st.mru)
+    st.addr = {}
+    for id, t in pairs(present) do
+        if t.window and t.window.address then st.addr[tostring(t.window.address):lower()] = id end
+    end
     st.set = {}
     for _, id in ipairs(st.order) do st.set[id] = true end
 
@@ -256,7 +262,33 @@ end
 ---------------------------------------------------------------------------
 -- Layout messages: hl.dsp.layout("<msg>")
 ---------------------------------------------------------------------------
+
+-- "history <ws> <addr>...": the taskbar's focus history, most recent first.
+-- It becomes both the window order and the MRU used to pick the window shown
+-- after the visible one closes. Unknown windows keep their relative order.
+local function set_history(arg)
+    local words = {}
+    for w in arg:gmatch("%S+") do words[#words + 1] = w end
+    local key = tonumber(table.remove(words, 1))
+    local st = key ~= nil and S[key] or nil
+    if not st then return end
+    local ids, seen = {}, {}
+    local function add(id)
+        if id ~= nil and st.set[id] and not seen[id] then
+            seen[id] = true
+            ids[#ids + 1] = id
+        end
+    end
+    for _, a in ipairs(words) do add(st.addr and st.addr[a:lower()]) end
+    for _, id in ipairs(st.mru) do add(id) end
+    for _, id in ipairs(st.order) do add(id) end
+    local order = {}
+    for i, id in ipairs(ids) do order[i] = id end
+    st.mru, st.order = ids, order
+end
 local function on_message(ctx, msg)
+    local head, rest = tostring(msg):match("^%s*(%S+)%s*(.-)%s*$")
+    if head == "history" then return set_history(rest) end
     local key = ws_key(ctx)
     if key == nil then return end
     local st = state(key)

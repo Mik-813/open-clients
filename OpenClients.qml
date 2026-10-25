@@ -85,6 +85,41 @@ Item {
     var next = Object.assign({}, historyByWorkspace)
     next[String(ws)] = history
     historyByWorkspace = next
+    queueHistorySync(ws, history)
+  }
+
+  // Window order follows the focus history (most recent first). Cursor moves
+  // (back/forward) don't change the entries, so they don't resend anything.
+  property var historySyncQueue: ({})
+  property var historySent: ({})
+
+  function queueHistorySync(ws, history) {
+    var payload = FocusHistory.order(history).join(" ")
+    if (historySent[String(ws)] === payload && historySyncQueue[String(ws)] === undefined) return
+    var next = Object.assign({}, historySyncQueue)
+    next[String(ws)] = payload
+    historySyncQueue = next
+    historySyncTimer.restart()
+  }
+
+  function flushHistorySync() {
+    var queue = historySyncQueue
+    historySyncQueue = ({})
+    var sent = Object.assign({}, historySent)
+    for (var ws in queue) {
+      if (sent[ws] === queue[ws]) continue
+      sent[ws] = queue[ws]
+      Quickshell.execDetached(["hyprctl", "dispatch",
+        "hl.dsp.layout(\"history " + ws + (queue[ws] ? " " + queue[ws] : "") + "\")"])
+    }
+    historySent = sent
+  }
+
+  Timer {
+    id: historySyncTimer
+    interval: 40
+    repeat: false
+    onTriggered: root.flushHistorySync()
   }
 
   function recordFocus(ws, address) {
@@ -95,9 +130,10 @@ Item {
 
   function forgetFocus(address) {
     var target = normalizeAddress(address)
-    var nextHistory = ({})
-    for (var key in historyByWorkspace) nextHistory[key] = FocusHistory.remove(historyByWorkspace[key], target)
-    historyByWorkspace = nextHistory
+    for (var key in historyByWorkspace) {
+      var updated = FocusHistory.remove(historyByWorkspace[key], target)
+      if (updated !== historyByWorkspace[key]) setHistoryFor(key, updated)
+    }
     var nextActive = ({})
     for (var ws in activeByWorkspace)
       if (activeByWorkspace[ws] !== target) nextActive[ws] = activeByWorkspace[ws]
@@ -475,16 +511,15 @@ Item {
 
   // Drop history entries for clients that closed or left the workspace.
   function pruneHistory() {
-    var next = ({})
     for (var ws in historyByWorkspace) {
-      var history = historyByWorkspace[ws]
-      history.entries.forEach(function(address) {
+      var original = historyByWorkspace[ws]
+      var history = original
+      original.entries.forEach(function(address) {
         var client = clientForAddress(address)
         if (!client || String(client.workspace.id) !== ws) history = FocusHistory.remove(history, address)
       })
-      next[ws] = history
+      if (history !== original) setHistoryFor(ws, history)
     }
-    historyByWorkspace = next
   }
 
   function setCroppedIcon(address, originalSource, cachedPath) {
@@ -670,7 +705,7 @@ Item {
                   anchors.fill: parent
                   anchors.leftMargin: 7
                   anchors.rightMargin: 7
-                  spacing: Style.space(8)
+                  spacing: Style.space(16)
 
                   Text {
                     id: slotNumber

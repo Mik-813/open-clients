@@ -54,3 +54,11 @@ test("addresses are normalized", () => {
   const h = build("55AB", "0x55ab")
   assert.deepEqual(plain(h.entries), ["0x55ab"])
 })
+
+test("order lists most recently focused first, independent of the cursor", () => {
+  let h = build("0xa", "0xb", "0xc")
+  assert.deepEqual(plain(H.order(h)), ["0xc", "0xb", "0xa"])
+  h = H.step(h, -1).history
+  assert.deepEqual(plain(H.order(h)), ["0xc", "0xb", "0xa"])
+  assert.deepEqual(plain(H.order(H.empty())), [])
+})

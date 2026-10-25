@@ -36,7 +36,7 @@ _G.hl = {
     on = function() end
 }
 
-dofile("/home/mik/.config/omarchy/plugins/mik.open-clients/layouts/splitstack.lua")
+local splitstack = dofile("/home/mik/.config/omarchy/plugins/mik.open-clients/layouts/splitstack.lua")
 
 local function assert_eq(actual, expected, msg)
     if actual ~= expected then
@@ -144,5 +144,24 @@ table.insert(ctx.targets, t4)
 registered_layout.recalculate(ctx)
 assert(placements["0x4"] and placements["0x4"].x >= 0,
     "a newly opened window must be placed on-screen after visible none")
+
+-- "history" from the taskbar reorders windows (most recent first); the window
+-- shown after the visible one closes is the next one in that history.
+for _, t in ipairs(ctx.targets) do t.window.active = (t.window.address == "0x4") end
+registered_layout.layout_msg(ctx, "visible 0x4")
+registered_layout.recalculate(ctx)
+registered_layout.layout_msg(ctx, "history 1 0x4 0x1 0x3")
+local st = splitstack._state[1]
+assert_eq(table.concat(st.order, ","), "0x4,0x1,0x3,0x2", "window order follows focus history")
+assert_eq(table.concat(st.mru, ","), "0x4,0x1,0x3,0x2", "mru follows focus history")
+registered_layout.layout_msg(ctx, "history 1 0X3 0xdead")
+assert_eq(st.order[1], "0x3", "history addresses are case-insensitive, unknown ones ignored")
+assert_eq(#st.order, 4, "history never drops known windows")
+
+registered_layout.layout_msg(ctx, "history 1 0x4 0x1 0x3")
+assert_eq(splitstack._state[1].top, "0x4", "0x4 is visible before closing")
+table.remove(ctx.targets, 4) -- close the visible 0x4
+registered_layout.recalculate(ctx)
+assert_eq(st.top, "0x1", "after closing, the previous window in focus history is shown")
 
 print("All splitstack layout tests passed successfully!")
