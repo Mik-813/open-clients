@@ -5,6 +5,13 @@
   "version": "1.0.0",
   "author": "mik",
   "description": "Dynamic per-client slots for current-workspace Hyprland clients",
-  "kinds": ["service"],
-  "entryPoints": { "service": "OpenClients.qml" }
+  "kinds": ["service", "bar-widget"],
+  "keepLoaded": true,
+  "entryPoints": { "service": "OpenClients.qml", "barWidget": "BarWidget.qml" },
+  "barWidget": {
+    "displayName": "Open clients",
+    "description": "Toggle the open clients sidebar",
+    "category": "Compositor",
+    "allowMultiple": false
+  }
 }

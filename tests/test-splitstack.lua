@@ -189,4 +189,43 @@ fire_event("window.close", { address = "0x2", stable_id = "0x2", workspace = { i
 assert_eq(last_dispatch, nil, "closing an inactive window must not dispatch focus")
 assert_eq(st.top, "0x3", "st.top must remain unchanged when an inactive window closes")
 
+-- 6. Empty slot selected while split: the pinned window keeps its right pane.
+local w1, w2, w3 = make_target("0x71", 7), make_target("0x72", 7), make_target("0x73", 7)
+local pl = {}
+for _, t in ipairs({ w1, w2, w3 }) do
+    t.place = function(self, b) pl[self.window.address] = b end
+end
+local ctx7 = { targets = { w1, w2, w3 }, area = { x = 0, y = 0, w = 1920, h = 1080 } }
+registered_layout.recalculate(ctx7)
+w1.window.active, w2.window.active, w3.window.active = false, true, false
+_G.hl.get_active_window = function() return { address = "0x72", stable_id = "0x72" } end
+registered_layout.layout_msg(ctx7, "split")
+assert_eq(splitstack._state[7].right, "0x72", "0x72 is pinned on ws 7")
+
+-- set_visible targets a workspace explicitly (not the focused monitor's one)
+-- and forces a recalculation through set_prop.
+local setprops = {}
+_G.hl.dsp.window.set_prop = function(arg) table.insert(setprops, arg); return { type = "set_prop", target = arg } end
+splitstack.set_visible(7, "none")
+assert_eq(splitstack._state[7].hidden_all, true, "set_visible none hides ws 7")
+assert_eq(splitstack._state[1].hidden_all and true or false, false, "set_visible must not touch other workspaces")
+assert_eq(#setprops, 1, "set_visible forces a recalculation via set_prop")
+assert(setprops[1].window:find("^address:0x7"), "set_prop targets a window on the same workspace")
+
+pl = {}
+registered_layout.recalculate(ctx7)
+assert(pl["0x72"] and pl["0x72"].x > 0, "pinned window must stay visible in the right pane")
+assert(pl["0x71"].x < 0 and pl["0x73"].x < 0, "stack windows are parked when the empty slot is selected")
+
+splitstack.set_visible("7", "0X73")
+assert_eq(splitstack._state[7].hidden_all, false, "set_visible <addr> unhides ws 7")
+assert_eq(splitstack._state[7].top, "0x73", "set_visible <addr> shows that window (case-insensitive)")
+pl = {}
+registered_layout.recalculate(ctx7)
+assert(pl["0x73"].x >= 0 and pl["0x71"].x < 0, "0x73 shown, 0x71 parked")
+
+splitstack.set_visible(7, "0x72")
+assert_eq(splitstack._state[7].top, "0x73", "selecting the pinned window keeps the stack's top")
+splitstack.set_visible(99, "none") -- unknown workspace: no error
+
 print("All splitstack layout tests passed successfully!")

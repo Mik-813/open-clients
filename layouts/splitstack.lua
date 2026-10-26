@@ -249,8 +249,11 @@ local function place_all(ctx, st)
         local id = target_id(t)
         local in_right = st.split and id ~= nil and id == st.right
 
-        -- Selected taskbar slot is empty: park everything so the desktop shows.
-        if st.hidden_all then
+        -- Selected taskbar slot is empty: park everything so the desktop shows,
+        -- except the pinned window, which keeps its right pane.
+        if st.hidden_all and in_right then
+            t:place(box(a.x + lw, a.y, a.w - lw, a.h))
+        elseif st.hidden_all then
             local a2 = ctx.area
             t:place(box(-PARK_OFFSET - a2.w, a2.y, a2.w, a2.h))
         else
@@ -596,6 +599,31 @@ hl.on("window.close", function(w)
         end
     end)
 end)
+
+-- Taskbar entry point: show the desktop ("none") or the given window on a
+-- specific workspace. Unlike hl.dsp.layout(), which always targets the focused
+-- monitor, this works for any workspace, so a panel on another monitor can't
+-- disturb the focused one.
+function M.set_visible(ws, arg)
+    local st = S[tonumber(ws)]
+    if not st then return end
+    arg = tostring(arg or ""):lower()
+    if arg == "none" or arg == "" then
+        st.hidden_all = true
+    else
+        st.hidden_all = false
+        local id = st.addr and st.addr[arg]
+        if id ~= nil and not (st.split and id == st.right) then st.top = id end
+    end
+    -- setprop recalculates every monitor's active workspace, including this one.
+    local addr = nil
+    for a in pairs(st.addr or {}) do addr = a; break end
+    if addr then
+        pcall(function()
+            hl.dispatch(hl.dsp.window.set_prop({ prop = "xray", value = "unset", window = "address:" .. addr }))
+        end)
+    end
+end
 
 M._state = S -- for debugging: hyprctl repl 'return require("splitstack")._state'
 return M

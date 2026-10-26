@@ -4,6 +4,7 @@ import Quickshell.Hyprland
 import Quickshell.Io
 import Quickshell.Wayland
 import qs.Commons
+import qs.Ui
 import "lib/SlotMoves.js" as SlotMoves
 import "lib/ClientIcons.js" as ClientIcons
 import "lib/FocusHistory.js" as FocusHistory
@@ -26,6 +27,19 @@ Item {
   property var pendingFocus: []
   property string lastSnapshot: ""
   readonly property color yellowColor: "#e0af68"
+  property bool sidebarVisible: true
+
+  function toggleSidebar() {
+    sidebarVisible = !sidebarVisible
+    return sidebarVisible ? "shown" : "hidden"
+  }
+
+  function slotHotkeyHint(index, pinned) {
+    if (pinned) return "SUPER + X  focus pinned window\nSUPER + Z  unpin"
+    if (index < 0 || index > 9) return ""
+    var key = String((index + 1) % 10)
+    return "SUPER + " + key + "  select slot\nSUPER + SHIFT + " + key + "  move client here"
+  }
 
   function activeWorkspace() {
     return Hyprland.focusedWorkspace ? Number(Hyprland.focusedWorkspace.id) : 0
@@ -219,8 +233,11 @@ Item {
     Quickshell.execDetached(["hyprctl", "dispatch", "hl.dsp.focus({ window = 'address:" + address + "' })"])
   }
 
-  function dispatchVisible(arg) {
-    Quickshell.execDetached(["hyprctl", "dispatch", "hl.dsp.layout(\"visible " + arg + "\")"])
+  // Targets the workspace explicitly: layout messages always hit the focused
+  // monitor, so a panel on another monitor would disturb the wrong workspace.
+  function dispatchVisible(ws, arg) {
+    Quickshell.execDetached(["hyprctl", "dispatch",
+      "function() require('splitstack').set_visible(" + Number(ws) + ", '" + arg + "') end"])
   }
 
   function focusClient(client, fromHistory) {
@@ -231,7 +248,7 @@ Item {
     setActiveFor(ws, address)
     if (!fromHistory) recordFocus(ws, address)
     queuePendingFocus(address)
-    dispatchVisible(address)
+    dispatchVisible(ws, address)
     dispatchFocus(address)
     return true
   }
@@ -243,7 +260,7 @@ Item {
     setSelectedFor(ws, index)
     var rows = rowsForSlot(ws, index)
     if (!rows.length) {
-      dispatchVisible("none")
+      dispatchVisible(ws, "none")
       return "empty"
     }
     return focusClient(rows[0]) ? "ok" : "client unavailable"
@@ -553,6 +570,8 @@ Item {
     function selectPinnedSlot(): string { return root.selectPinnedSlot() }
     function selectAddress(value: string): string { return root.selectAddress(value) }
     function selectedSlotIndex(): string { return String(root.selectedFor(root.activeWorkspace())) }
+    function toggleSidebar(): string { return root.toggleSidebar() }
+    function sidebarVisible(): string { return String(root.sidebarVisible) }
   }
 
   FileView {
@@ -628,7 +647,7 @@ Item {
         readonly property string pinnedAddress: root.pinnedAddressFor(panelWs)
 
         screen: modelData
-        visible: true
+        visible: root.sidebarVisible
         anchors { top: true; bottom: true; right: true }
         implicitWidth: Style.space(244)
         color: Color.bar.background
@@ -711,12 +730,17 @@ Item {
                     id: slotNumber
                     width: Style.space(33)
                     anchors.verticalCenter: parent.verticalCenter
-                    text: String(slot.index + 1)
+                    text: slot.isPinned ? "X" : String(slot.index + 1)
                     color: slot.isPinned ? root.yellowColor : Color.accent
                     font.family: Style.font.family
                     font.pixelSize: Style.font.title
                     font.weight: Font.Bold
                     horizontalAlignment: Text.AlignHCenter
+                    HoverHandler { id: numberHover }
+                    PanelToolTip {
+                      visible: numberHover.hovered && text !== ""
+                      text: root.slotHotkeyHint(slot.index, slot.isPinned)
+                    }
                   }
                   Column {
                     width: parent.width - slotNumber.width - parent.spacing
