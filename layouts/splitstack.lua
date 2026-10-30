@@ -21,7 +21,10 @@ local cfg = {
     park  = true,
 }
 
--- X11 coordinates are int16, so keep parked windows comfortably inside +-32767.
+-- Parked windows go straight below their own monitor: Hyprland assigns a
+-- window to the nearest monitor, so parking left of x=0 made focusing one
+-- move monitor focus to the leftmost output. X11 coordinates are int16, so
+-- keep it comfortably inside +-32767.
 local PARK_OFFSET = 24000
 
 function M.setup(user)
@@ -254,8 +257,7 @@ local function place_all(ctx, st)
         if st.hidden_all and in_right then
             t:place(box(a.x + lw, a.y, a.w - lw, a.h))
         elseif st.hidden_all then
-            local a2 = ctx.area
-            t:place(box(-PARK_OFFSET - a2.w, a2.y, a2.w, a2.h))
+            t:place(box(a.x, a.y + PARK_OFFSET, a.w, a.h))
         else
         local pane
         if not st.split then
@@ -271,7 +273,7 @@ local function place_all(ctx, st)
         local hidden = cfg.park and st.top ~= nil and id ~= nil
             and not in_right and id ~= st.top
         if hidden then
-            t:place(box(-PARK_OFFSET - pane.w, pane.y, pane.w, pane.h))
+            t:place(box(pane.x, pane.y + PARK_OFFSET, pane.w, pane.h))
         else
             t:place(pane)
         end

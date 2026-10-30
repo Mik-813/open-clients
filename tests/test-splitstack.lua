@@ -126,6 +126,10 @@ local content2 = f2:read("*a")
 f2:close()
 assert(not content2:find('"0x2"'), "pinned json should clear pinned window on unsplit")
 
+-- Parked windows sit below their monitor (y >= 24000), never left of x=0.
+local function parked(b) return b ~= nil and b.y >= 24000 end
+local function shown(b) return b ~= nil and b.y < 24000 end
+
 -- "visible none" parks every window (bare desktop); "visible <addr>" restores.
 local placements = {}
 for _, t in ipairs(ctx.targets) do
@@ -135,14 +139,14 @@ end
 registered_layout.layout_msg(ctx, "visible none")
 registered_layout.recalculate(ctx)
 for _, addr in ipairs({ "0x1", "0x2", "0x3" }) do
-    assert(placements[addr] and placements[addr].x < 0,
+    assert(parked(placements[addr]),
         "visible none should park " .. addr .. " off-screen")
 end
 
 placements = {}
 registered_layout.layout_msg(ctx, "visible 0x2")
 registered_layout.recalculate(ctx)
-assert(placements["0x2"] and placements["0x2"].x >= 0,
+assert(shown(placements["0x2"]),
     "visible <addr> should restore the visible window on-screen")
 
 -- A window opened while the desktop is shown ("visible none") must appear.
@@ -152,7 +156,7 @@ local t4 = make_target("0x4", 1)
 t4.place = function(self, box) placements[self.window.address] = box end
 table.insert(ctx.targets, t4)
 registered_layout.recalculate(ctx)
-assert(placements["0x4"] and placements["0x4"].x >= 0,
+assert(shown(placements["0x4"]),
     "a newly opened window must be placed on-screen after visible none")
 
 -- "history" from the taskbar reorders windows (most recent first); the window
@@ -214,18 +218,37 @@ assert(setprops[1].window:find("^address:0x7"), "set_prop targets a window on th
 
 pl = {}
 registered_layout.recalculate(ctx7)
-assert(pl["0x72"] and pl["0x72"].x > 0, "pinned window must stay visible in the right pane")
-assert(pl["0x71"].x < 0 and pl["0x73"].x < 0, "stack windows are parked when the empty slot is selected")
+assert(shown(pl["0x72"]) and pl["0x72"].x > 0, "pinned window must stay visible in the right pane")
+assert(parked(pl["0x71"]) and parked(pl["0x73"]), "stack windows are parked when the empty slot is selected")
 
 splitstack.set_visible("7", "0X73")
 assert_eq(splitstack._state[7].hidden_all, false, "set_visible <addr> unhides ws 7")
 assert_eq(splitstack._state[7].top, "0x73", "set_visible <addr> shows that window (case-insensitive)")
 pl = {}
 registered_layout.recalculate(ctx7)
-assert(pl["0x73"].x >= 0 and pl["0x71"].x < 0, "0x73 shown, 0x71 parked")
+assert(shown(pl["0x73"]) and parked(pl["0x71"]), "0x73 shown, 0x71 parked")
 
 splitstack.set_visible(7, "0x72")
 assert_eq(splitstack._state[7].top, "0x73", "selecting the pinned window keeps the stack's top")
 splitstack.set_visible(99, "none") -- unknown workspace: no error
+-- Second monitor (x = 1920): parked windows stay in that monitor's column, so
+-- focusing one never moves monitor focus to the left output.
+local m2 = { make_target("0x81", 8), make_target("0x82", 8) }
+local pm = {}
+for _, t in ipairs(m2) do t.place = function(self, b) pm[self.window.address] = b end end
+local ctx8 = { targets = m2, area = { x = 1920, y = 28, w = 1920, h = 1052 } }
+_G.hl.get_active_window = function() return { address = "0x82", stable_id = "0x82" } end
+registered_layout.recalculate(ctx8)
+splitstack.set_visible(8, "0x82")
+registered_layout.recalculate(ctx8)
+assert(shown(pm["0x82"]) and pm["0x82"].x == 1920, "visible window on monitor 2")
+assert(parked(pm["0x81"]) and pm["0x81"].x == 1920, "hidden window parked below monitor 2, not left of x=0")
+splitstack.set_visible(8, "none")
+pm = {}
+registered_layout.recalculate(ctx8)
+for _, a in ipairs({ "0x81", "0x82" }) do
+    assert(parked(pm[a]) and pm[a].x >= 1920 and pm[a].y <= 32767, a .. " parked within monitor 2 column and int16")
+end
+
 
 print("All splitstack layout tests passed successfully!")
