@@ -1,5 +1,8 @@
 import QtQuick
+import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
+import Quickshell
 
 BarWidget {
   id: root
@@ -7,19 +10,137 @@ BarWidget {
 
   readonly property var service: bar?.shell?.serviceFor("mik.open-clients")
   readonly property bool shown: service ? service.sidebarVisible : true
+  readonly property bool snowOn: service ? service.snowEnabled : false
+  readonly property var snow: service ? service.snowSettings : ({ intensity: 0.12, grain: 2, fps: 24, mono: true })
 
-  implicitWidth: button.implicitWidth
-  implicitHeight: button.implicitHeight
+  property bool snowPopupOpen: false
+  function close() { snowPopupOpen = false }
+  Timer { interval: 3000; running: true; onTriggered: { var w = snowButton.QsWindow.window; console.log("SNOWTEST", w.screen.name, w.screen.x); if (w.screen.x === 0) root.snowPopupOpen = true } }
+  onSnowPopupOpenChanged: console.log("SNOWTEST open", snowPopupOpen, popup.visible)
 
-  BarIconButton {
-    id: button
-    anchors.fill: parent
+  function setSnow(key, value) {
+    if (root.service) root.service.setSnowSetting(key, value)
+  }
+
+  implicitWidth: buttons.implicitWidth
+  implicitHeight: buttons.implicitHeight
+
+  Grid {
+    id: buttons
+    anchors.centerIn: parent
+    columns: root.vertical ? 1 : 2
+    spacing: 0
+
+    BarIconButton {
+      id: button
+      bar: root.bar
+      text: "󰕰"
+      active: root.shown
+      activeColor: Color.accent
+      tooltipText: (root.shown ? "Hide" : "Show") + " clients sidebar (SUPER + B)"
+      onPressed: function(b) {
+        if (root.service) root.service.toggleSidebar()
+      }
+    }
+
+    BarIconButton {
+      id: snowButton
+      bar: root.bar
+      text: "󰜗"
+      active: root.snowOn
+      activeColor: Color.accent
+      tooltipText: "Visual snow (SUPER + ])  · right-click for settings"
+      onPressed: function(b) {
+        if (b === Qt.RightButton) root.snowPopupOpen = !root.snowPopupOpen
+        else if (root.service) root.service.toggleSnow()
+      }
+    }
+  }
+
+  PopupCard {
+    id: popup
+    anchorItem: snowButton
     bar: root.bar
-    text: "󰕰"
-    active: root.shown
-    tooltipText: (root.shown ? "Hide" : "Show") + " clients sidebar (SUPER + B)"
-    onPressed: function(b) {
-      if (root.service) root.service.toggleSidebar()
+    owner: root
+    open: root.snowPopupOpen
+    contentWidth: popup.fittedContentWidth(Style.space(280))
+    contentHeight: popup.fittedContentHeight(settingsColumn.implicitHeight)
+
+    Column {
+      id: settingsColumn
+      anchors.left: parent.left
+      anchors.right: parent.right
+      spacing: Style.space(10)
+
+      Toggle {
+        width: parent.width
+        label: "Visual snow"
+        description: "SUPER + ]"
+        checked: root.snowOn
+        foreground: Commons.Color.popups.text
+        onClicked: if (root.service) root.service.toggleSnow()
+      }
+
+      Repeater {
+        model: [
+          { key: "intensity", label: "Intensity", min: 0.02, max: 0.5, step: 0.01, integer: false },
+          { key: "grain", label: "Grain size", min: 1, max: 6, step: 1, integer: true },
+          { key: "fps", label: "Speed", min: 5, max: 60, step: 1, integer: true }
+        ]
+
+        delegate: Column {
+          required property var modelData
+          readonly property real current: Number(root.snow[modelData.key])
+          width: settingsColumn.width
+          spacing: Style.space(2)
+
+          Item {
+            width: parent.width
+            height: nameText.implicitHeight
+
+            Text {
+              id: nameText
+              text: modelData.label
+              color: Commons.Color.popups.text
+              font.family: Style.font.family
+              font.pixelSize: Style.font.body
+            }
+
+            Text {
+              anchors.right: parent.right
+              text: modelData.key === "intensity" ? Math.round(slider.liveValue * 100) + "%"
+                : modelData.key === "grain" ? Math.round(slider.liveValue) + " px"
+                : Math.round(slider.liveValue) + " fps"
+              color: Commons.Color.popups.text
+              opacity: 0.7
+              font.family: Style.font.family
+              font.pixelSize: Style.font.body
+            }
+          }
+
+          PanelSlider {
+            id: slider
+            width: parent.width
+            bar: root.bar
+            minimum: modelData.min
+            maximum: modelData.max
+            step: modelData.step
+            integer: modelData.integer
+            value: parent.current
+            onMoved: function(v) { root.setSnow(modelData.key, v) }
+            onReleased: function(v) { root.setSnow(modelData.key, v) }
+          }
+        }
+      }
+
+      Toggle {
+        width: parent.width
+        label: "Monochrome"
+        description: root.snow.mono ? "Grey static" : "Colour static"
+        checked: !!root.snow.mono
+        foreground: Commons.Color.popups.text
+        onClicked: root.setSnow("mono", !root.snow.mono)
+      }
     }
   }
 }

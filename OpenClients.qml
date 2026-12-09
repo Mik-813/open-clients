@@ -34,6 +34,102 @@ Item {
     return sidebarVisible ? "shown" : "hidden"
   }
 
+  // ---- Visual snow -------------------------------------------------------
+
+  readonly property string snowStateDir: Quickshell.env("HOME") + "/.cache/omarchy/open-clients"
+  readonly property var snowDefaults: ({ intensity: 0.12, grain: 2, fps: 24, mono: true })
+  readonly property var snowLimits: ({ intensity: [0.02, 0.5], grain: [1, 6], fps: [5, 60] })
+  property bool snowEnabled: false
+  property var snowSettings: ({ intensity: 0.12, grain: 2, fps: 24, mono: true })
+  property bool snowLoaded: false
+
+  function normalizeSnowValue(key, value) {
+    if (key === "mono") {
+      if (typeof value === "string") return !(value === "false" || value === "0" || value === "color" || value === "colour")
+      return !!value
+    }
+    var limits = snowLimits[key]
+    if (!limits) return undefined
+    var n = Number(value)
+    if (isNaN(n)) return undefined
+    n = Math.max(limits[0], Math.min(limits[1], n))
+    return key === "intensity" ? Math.round(n * 1000) / 1000 : Math.round(n)
+  }
+
+  function toggleSnow() {
+    snowEnabled = !snowEnabled
+    saveSnow()
+    return snowEnabled ? "on" : "off"
+  }
+
+  function setSnowSetting(key, value) {
+    key = String(key || "").trim()
+    if (key === "enabled") {
+      snowEnabled = normalizeSnowValue("mono", value)
+      saveSnow()
+      return "enabled=" + snowEnabled
+    }
+    var normalized = normalizeSnowValue(key, value)
+    if (normalized === undefined) return "error: unknown key or bad value (intensity|grain|fps|mono|enabled)"
+    var next = ({})
+    for (var k in snowSettings) next[k] = snowSettings[k]
+    next[key] = normalized
+    snowSettings = next
+    saveSnow()
+    return key + "=" + normalized
+  }
+
+  function loadSnow(raw) {
+    var parsed
+    try { parsed = JSON.parse(String(raw || "{}")) } catch (e) { parsed = ({}) }
+    var next = ({})
+    for (var k in snowDefaults) {
+      var v = parsed && parsed[k] !== undefined ? normalizeSnowValue(k, parsed[k]) : undefined
+      next[k] = v === undefined ? snowDefaults[k] : v
+    }
+    snowSettings = next
+    snowEnabled = !!(parsed && parsed.enabled)
+    snowLoaded = true
+  }
+
+  function saveSnow() {
+    if (!snowLoaded) return
+    var data = ({ enabled: snowEnabled })
+    for (var k in snowSettings) data[k] = snowSettings[k]
+    snowSaveDebounce.pending = JSON.stringify(data, null, 2) + "\n"
+    snowSaveDebounce.restart()
+  }
+
+  Timer {
+    id: snowSaveDebounce
+    property string pending: ""
+    interval: 250
+    repeat: false
+    onTriggered: {
+      snowMkdir.running = true
+      snowFile.setText(pending)
+    }
+  }
+
+  Process {
+    id: snowMkdir
+    command: ["mkdir", "-p", root.snowStateDir]
+  }
+
+  FileView {
+    id: snowFile
+    path: root.snowStateDir + "/snow.json"
+    printErrors: false
+    atomicWrites: true
+    onLoaded: root.loadSnow(text())
+    onLoadFailed: root.loadSnow("{}")
+  }
+
+  Components.VisualSnow {
+    enabled: root.snowEnabled
+    settings: root.snowSettings
+  }
+
   function slotHotkeyHint(index, pinned) {
     if (pinned) return "SUPER + X  focus pinned window\nSUPER + Z  unpin"
     if (index < 0 || index > 9) return ""
@@ -572,6 +668,10 @@ Item {
     function selectedSlotIndex(): string { return String(root.selectedFor(root.activeWorkspace())) }
     function toggleSidebar(): string { return root.toggleSidebar() }
     function sidebarVisible(): string { return String(root.sidebarVisible) }
+    function toggleSnow(): string { return root.toggleSnow() }
+    function snowEnabled(): string { return String(root.snowEnabled) }
+    function snowSettings(): string { var d = ({ enabled: root.snowEnabled }); for (var k in root.snowSettings) d[k] = root.snowSettings[k]; return JSON.stringify(d) }
+    function setSnow(key: string, value: string): string { return root.setSnowSetting(key, value) }
   }
 
   FileView {
@@ -656,19 +756,52 @@ Item {
         WlrLayershell.namespace: "mik-open-clients"
         WlrLayershell.layer: WlrLayer.Top
 
+        Column {
+          id: bottomStack
+          anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
+          Components.MediaPlayer { width: parent.width }
+          Components.SidebarDock { width: parent.width }
+        }
+
         Flickable {
-          anchors.fill: parent
+          id: slotsFlick
+          anchors { left: parent.left; right: parent.right; top: parent.top; bottom: bottomStack.top }
           contentWidth: width
           contentHeight: slotsColumn.implicitHeight
           clip: true
+          // Not drag-flickable: dragging rows moves clients between slots.
           interactive: false
           boundsBehavior: Flickable.StopAtBounds
+
+          Behavior on contentY {
+            NumberAnimation { id: scrollAnim; duration: 180; easing.type: Easing.OutCubic }
+          }
+
+          function maxY() { return Math.max(0, contentHeight - height) }
+          function scrollBy(dy) {
+            contentY = Math.max(0, Math.min(maxY(), contentY + dy))
+          }
+          // Bring the selected slot into view whenever selection changes.
+          function revealSlot(index) {
+            var item = slotsRepeater.itemAt(index)
+            if (!item) return
+            var top = item.y
+            var bottom = item.y + item.height
+            if (top < contentY) contentY = top
+            else if (bottom > contentY + height) contentY = Math.min(maxY(), bottom - height)
+          }
+          Connections {
+            target: panel
+            function onSelectedSlotChanged() { Qt.callLater(slotsFlick.revealSlot, panel.selectedSlot) }
+          }
+          onHeightChanged: Qt.callLater(revealSlot, panel.selectedSlot)
 
           Column {
             id: slotsColumn
             width: parent.width
 
             Repeater {
+              id: slotsRepeater
               model: panel.slotCount
               Rectangle {
                 id: slot
@@ -811,17 +944,33 @@ Item {
             }
           }
 
-          MouseArea {
-            anchors.fill: parent
-            acceptedButtons: Qt.NoButton
-            hoverEnabled: true
-            onWheel: function(wheel) {
-              var delta = wheel.angleDelta.y || wheel.pixelDelta.y
-              if (!delta) return
-              root.scrollSlots(panel.panelWs, delta)
-              wheel.accepted = true
-            }
+        }
+
+        // Wheel scrolls the list; Shift+wheel cycles the selected slot.
+        MouseArea {
+          anchors.fill: slotsFlick
+          acceptedButtons: Qt.NoButton
+          onWheel: function(wheel) {
+            var delta = wheel.angleDelta.y || wheel.angleDelta.x || wheel.pixelDelta.y
+            if (!delta) return
+            if (wheel.modifiers & Qt.ShiftModifier) root.scrollSlots(panel.panelWs, delta)
+            else if (wheel.pixelDelta.y && !wheel.angleDelta.y) slotsFlick.scrollBy(-wheel.pixelDelta.y)
+            else slotsFlick.scrollBy(-delta / 120 * Style.space(58))
+            wheel.accepted = true
           }
+        }
+
+        Rectangle {
+          visible: slotsFlick.contentHeight > slotsFlick.height
+          anchors.right: slotsFlick.right
+          anchors.rightMargin: Style.space(2)
+          y: slotsFlick.y + slotsFlick.visibleArea.yPosition * slotsFlick.height
+          width: Style.space(3)
+          height: Math.max(Style.space(20), slotsFlick.visibleArea.heightRatio * slotsFlick.height)
+          radius: width / 2
+          color: Color.accent
+          opacity: scrollAnim.running ? 0.7 : 0.25
+          Behavior on opacity { NumberAnimation { duration: 250 } }
         }
       }
     }
