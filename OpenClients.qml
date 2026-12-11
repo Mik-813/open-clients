@@ -1,13 +1,16 @@
 import QtQuick
+import QtQuick.Shapes
 import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Io
+import Quickshell.Services.SystemTray
 import Quickshell.Wayland
 import qs.Commons
 import qs.Ui
 import "lib/SlotMoves.js" as SlotMoves
 import "lib/ClientIcons.js" as ClientIcons
 import "lib/FocusHistory.js" as FocusHistory
+import "lib/PlayerSource.js" as PlayerSource
 import "components" as Components
 
 Item {
@@ -26,8 +29,43 @@ Item {
   // event resolves one entry (echo) instead of moving the selection.
   property var pendingFocus: []
   property string lastSnapshot: ""
+  // Windows parked on the hidden special:tray workspace (shown in the tray row).
+  property var trayClients: []
+  // Keyboard cursor over tray entries (tray items first, then parked windows).
+  property int trayHighlight: 0
+  readonly property string trayWorkspaceName: "special:tray"
+  readonly property int traySlot: SlotMoves.TRAY_SLOT
+  signal trayActivateRequested(int ws, int index)
   readonly property color yellowColor: "#e0af68"
+  // Sidebar background = theme bar color + a black layer at dimOpacity on top.
+  // sidebarBackground is the flattened equivalent for parts that blend into it.
+  // Scales with theme brightness: light themes get a faint dim, dark themes a stronger one.
+  readonly property real bgLuminance: 0.2126 * Color.bar.background.r + 0.7152 * Color.bar.background.g + 0.0722 * Color.bar.background.b
+  readonly property real dimOpacity: 0.30 - (0.30 - 0.05) * bgLuminance
+  readonly property color sidebarBackground: Qt.tint(Color.bar.background, Qt.rgba(0, 0, 0, dimOpacity))
+  // Darker than both the bar and the dimmed sidebar so the spaces/slots divider reads as a groove.
+  readonly property color separatorColor: Qt.tint(Color.bar.background, Qt.rgba(0, 0, 0, Math.min(1, dimOpacity + 0.25)))
   property bool sidebarVisible: true
+  // Mirrors Hyprland's animations:enabled so UI transitions follow the global setting.
+  property bool animationsEnabled: false
+
+  Process {
+    id: animationsQuery
+    command: ["hyprctl", "getoption", "animations:enabled", "-j"]
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        try {
+          var opt = JSON.parse(text)
+          root.animationsEnabled = opt.bool !== undefined ? !!opt.bool : Number(opt.int) !== 0
+        } catch (e) {}
+      }
+    }
+  }
+
+  function refreshAnimationsEnabled() {
+    if (!animationsQuery.running) animationsQuery.running = true
+  }
 
   function toggleSidebar() {
     sidebarVisible = !sidebarVisible
@@ -125,6 +163,120 @@ Item {
     onLoadFailed: root.loadSnow("{}")
   }
 
+  // ---- Tray state ---------------------------------------------------------
+
+  function trayItemCount() {
+    var values = SystemTray.items.values || []
+    var n = 0
+    for (var i = 0; i < values.length; i++)
+      if (values[i].status !== Status.Passive) n++
+    return n
+  }
+
+  function trayEntryCount() { return trayItemCount() + trayClients.length }
+
+  function isTrayClient(client) {
+    return !!client && String(client.workspace && client.workspace.name) === trayWorkspaceName
+  }
+
+  function trayClientForAddress(address) {
+    var target = normalizeAddress(address)
+    for (var i = 0; i < trayClients.length; i++)
+      if (normalizeAddress(trayClients[i].address) === target) return trayClients[i]
+    return null
+  }
+
+  // SUPER + 0: select the tray; pressing it again activates the highlighted entry.
+  function selectTray(ws, activate) {
+    if (selectedFor(ws) === traySlot) {
+      if (activate === false) return "ok"
+      return activateTraySelection(ws)
+    }
+    setSelectedFor(ws, traySlot)
+    trayHighlight = 0
+    return "tray"
+  }
+
+  function activateTraySelection(ws) {
+    var count = trayEntryCount()
+    if (!count) return "empty"
+    var index = Math.max(0, Math.min(count - 1, trayHighlight))
+    var items = trayItemCount()
+    if (index >= items) return restoreFromTray(trayClients[index - items].address)
+    trayActivateRequested(ws, index)
+    return "activated"
+  }
+
+  function trayCommand(address) {
+    return "hl.dsp.window.move({ workspace = '" + trayWorkspaceName + "', follow = false, window = 'address:" + normalizeAddress(address) + "' })"
+  }
+
+  function sendToTray(client) {
+    if (!client) return false
+    var address = normalizeAddress(client.address)
+    if (!/^0x[0-9a-f]+$/.test(address)) return false
+    var ws = Number(client.workspace.id)
+    clients = clients.filter(function(entry) { return normalizeAddress(entry.address) !== address })
+    var removed = SlotMoves.removeClient(slotsFor(ws), address)
+    setSlotsFor(ws, SlotMoves.trimTrailingEmptySlots(removed.slots, SlotMoves.MIN_SLOTS))
+    var parked = Object.assign({}, client)
+    parked.workspace = { id: -1, name: trayWorkspaceName }
+    trayClients = trayClients.concat([parked])
+    if (isSameAddress(pinnedAddressFor(ws), address)) clearPinned(ws)
+    forgetFocus(address)
+    lastSnapshot = ""
+    Quickshell.execDetached(["hyprctl", "dispatch", trayCommand(address)])
+    return true
+  }
+
+  function sendSelectedToTray(ws) {
+    var selected = selectedFor(ws)
+    if (selected === traySlot) return "tray selected"
+    var rows = rowsForSlot(ws, selected)
+    if (!rows.length) return "empty"
+    rows.forEach(function(client) { sendToTray(client) })
+    return "ok"
+  }
+
+  function sendActiveToTray(ws) {
+    var active = activeClientFor(ws)
+    if (active) return sendToTray(active) ? "ok" : "client unavailable"
+    Quickshell.execDetached(["hyprctl", "dispatch",
+      "hl.dsp.window.move({ workspace = '" + trayWorkspaceName + "', follow = false })"])
+    return "ok"
+  }
+
+  // Bring a parked window back to the active workspace, into a slot, focused.
+  function restoreFromTray(address) {
+    var parked = trayClientForAddress(address)
+    if (!parked) return "not in tray"
+    var target = normalizeAddress(parked.address)
+    var ws = activeWorkspace()
+    trayClients = trayClients.filter(function(entry) { return normalizeAddress(entry.address) !== target })
+    var client = Object.assign({}, parked)
+    client.workspace = { id: ws }
+    var slots = copySlots(slotsFor(ws))
+    if (selectedFor(ws) === traySlot) setSelectedFor(ws, 0)
+    var destination = slotForNewClient(ws, slots)
+    slots[destination].push(client.address)
+    clients = clients.concat([client])
+    setSlotsFor(ws, slots)
+    setSelectedFor(ws, destination)
+    var count = trayEntryCount()
+    if (trayHighlight >= count) trayHighlight = Math.max(0, count - 1)
+    setActiveFor(ws, target)
+    recordFocus(ws, target)
+    queuePendingFocus(target)
+    lastSnapshot = ""
+    // One shell so move, reveal and focus run in order.
+    Quickshell.execDetached(["sh", "-c",
+      "hyprctl dispatch \"$1\" >/dev/null && hyprctl dispatch \"$2\" >/dev/null && hyprctl dispatch \"$3\" >/dev/null", "sh",
+      "hl.dsp.window.move({ workspace = '" + ws + "', follow = false, window = 'address:" + target + "' })",
+      "function() require('splitstack').set_visible(" + ws + ", '" + target + "') end",
+      "hl.dsp.focus({ window = 'address:" + target + "' })"])
+    return "ok"
+  }
+
   Components.VisualSnow {
     enabled: root.snowEnabled
     settings: root.snowSettings
@@ -132,8 +284,8 @@ Item {
 
   function slotHotkeyHint(index, pinned) {
     if (pinned) return "SUPER + X  focus pinned window\nSUPER + Z  unpin"
-    if (index < 0 || index > 9) return ""
-    var key = String((index + 1) % 10)
+    if (index < 0 || index >= SlotMoves.MIN_SLOTS) return ""
+    var key = String(index + 1)
     return "SUPER + " + key + "  select slot\nSUPER + SHIFT + " + key + "  move client here"
   }
 
@@ -154,7 +306,7 @@ Item {
 
   function emptySlots() {
     var result = []
-    for (var i = 0; i < 10; i++) result.push([])
+    for (var i = 0; i < SlotMoves.MIN_SLOTS; i++) result.push([])
     return result
   }
 
@@ -167,7 +319,7 @@ Item {
     slotsByWorkspace = next
   }
 
-  function slotCountFor(ws) { return Math.max(10, slotsFor(ws).length) }
+  function slotCountFor(ws) { return Math.max(SlotMoves.MIN_SLOTS, slotsFor(ws).length) }
 
   function selectedFor(ws) {
     var value = selectedSlotByWorkspace[String(ws)]
@@ -352,6 +504,7 @@ Item {
   // ---- selection ----------------------------------------------------------
 
   function selectSlot(ws, index) {
+    if (index === traySlot) return selectTray(ws, true)
     if (index < 0) return "invalid slot"
     setSelectedFor(ws, index)
     var rows = rowsForSlot(ws, index)
@@ -362,12 +515,10 @@ Item {
     return focusClient(rows[0]) ? "ok" : "client unavailable"
   }
 
+  // The tray row is the last position of the cycle.
   function cycleSlot(ws, direction) {
-    var count = slotCountFor(ws)
-    if (count < 1) return "empty"
-    var current = selectedFor(ws)
-    if (current < 0 || current >= count) current = direction < 0 ? 0 : count - 1
-    var next = (current + (direction < 0 ? -1 : 1) + count) % count
+    var next = SlotMoves.cyclePosition(selectedFor(ws), direction, slotCountFor(ws))
+    if (next === traySlot) return selectTray(ws, false)
     return selectSlot(ws, next)
   }
 
@@ -377,6 +528,12 @@ Item {
   }
 
   function taskbarCycle(ws, direction) {
+    if (selectedFor(ws) === traySlot) {
+      var index = SlotMoves.cycleIndex(trayHighlight, direction, trayEntryCount())
+      if (index < 0) return "empty"
+      trayHighlight = index
+      return "tray " + index
+    }
     var pinnedSlot = slotForAddress(ws, pinnedAddressFor(ws))
     var next = SlotMoves.cycleOccupied(slotsFor(ws), selectedFor(ws), direction, pinnedSlot)
     if (next < 0) return "empty"
@@ -407,6 +564,25 @@ Item {
     return "ok"
   }
 
+  // Window playing an MPRIS player, or null when it can't be told apart.
+  function playerSourceClient(player) {
+    return PlayerSource.pick(player, clients.concat(trayClients))
+  }
+
+  // Double-click on the player: focus the window that is playing.
+  function focusPlayerSource(player) {
+    var client = playerSourceClient(player)
+    if (client) {
+      if (trayClientForAddress(client.address)) return restoreFromTray(client.address)
+      var ws = Number(client.workspace.id)
+      var slot = slotForAddress(ws, client.address)
+      if (slot >= 0) setSelectedFor(ws, slot)
+      return focusClient(client) ? "ok" : "client unavailable"
+    }
+    if (player && player.canRaise) { player.raise(); return "raised" }
+    return "not found"
+  }
+
   function selectPinnedSlot() {
     var ws = activeWorkspace()
     var addr = pinnedAddressFor(ws)
@@ -418,10 +594,8 @@ Item {
     return selectAddress(addr)
   }
 
-  function slotIndex(number) {
-    return isFinite(number) && Math.floor(number) === number && number >= 0 && number <= 9
-      ? (number === 0 ? 9 : number - 1) : -1
-  }
+  // 1..9 = slots, 0 = tray (SlotMoves.TRAY_SLOT).
+  function slotIndex(number) { return SlotMoves.slotIndexForNumber(number) }
 
   // ---- optimistic open / close -------------------------------------------
 
@@ -452,6 +626,8 @@ Item {
     var parts = eventParts(event, 4)
     var address = String(parts[0] || "")
     if (!address || clientForAddress(address)) return false
+    // Windows opened straight onto special:tray are picked up by the next sync.
+    if (String(parts[1] || "") === trayWorkspaceName) return false
     var ws = workspaceIdForName(parts[1])
     if (ws < 0) return false
     var client = {
@@ -490,7 +666,7 @@ Item {
     clients = clients.filter(function(entry) { return normalizeAddress(entry.address) !== target })
 
     var removed = SlotMoves.removeClient(slotsFor(ws), target)
-    setSlotsFor(ws, SlotMoves.trimTrailingEmptySlots(removed.slots, 10))
+    setSlotsFor(ws, SlotMoves.trimTrailingEmptySlots(removed.slots, SlotMoves.MIN_SLOTS))
 
     var nextClosing = Object.assign({}, closingAddresses)
     nextClosing[target] = true
@@ -543,6 +719,7 @@ Item {
   }
 
   function moveActiveToSlot(ws, requested) {
+    if (requested === traySlot) return sendActiveToTray(ws)
     return moveClientToSlot(ws, activeClientFor(ws), requested, true, true)
   }
 
@@ -575,10 +752,10 @@ Item {
       selected = destination
       occupied[clientAddress] = true
     }
-    next = SlotMoves.trimTrailingEmptySlots(next, 10)
-    if (selected >= next.length) selected = next.length - 1
-    setSlotsFor(ws, next)
-    setSelectedFor(ws, selected)
+    // Also folds clients left in a removed 10th slot into the nearest empty one.
+    var compacted = SlotMoves.compactOverflow(next, SlotMoves.MIN_SLOTS, selected)
+    setSlotsFor(ws, compacted.slots)
+    setSelectedFor(ws, compacted.selected)
   }
 
   function loadClients(raw) {
@@ -593,21 +770,24 @@ Item {
       if (liveAddresses[closingAddress]) remainingClosing[closingAddress] = true
     closingAddresses = remainingClosing
 
-    var visible = all.filter(function(client) {
+    var live = all.filter(function(client) {
       return client.mapped && !client.hidden && !closingAddresses[normalizeAddress(client.address)]
     })
+    var parked = live.filter(function(client) { return root.isTrayClient(client) })
+    var visible = live.filter(function(client) { return !root.isTrayClient(client) })
 
-    var signature = JSON.stringify(visible.map(function(client) {
+    var signature = JSON.stringify(live.map(function(client) {
       return [client.address, client.workspace && client.workspace.id, client.title,
         client.class, client.initialClass]
     }))
     if (signature === lastSnapshot) return
     lastSnapshot = signature
 
-    visible.forEach(function(client) {
+    live.forEach(function(client) {
       client.icon = ClientIcons.sourceFor(client, DesktopEntries.applications.values || [], Quickshell.iconPath)
     })
     clients = visible
+    trayClients = parked
 
     for (var ws in pinnedByWorkspace)
       if (!liveAddresses[normalizeAddress(pinnedByWorkspace[ws])]) clearPinned(ws)
@@ -654,6 +834,12 @@ Item {
   IpcHandler {
     target: "mik.open-clients"
     function focusSlot(value: string): string { return root.selectSlot(root.activeWorkspace(), root.slotIndex(Number(value))) }
+    function selectTray(): string { return root.selectTray(root.activeWorkspace(), false) }
+    function activateTraySelection(): string { return root.activateTraySelection(root.activeWorkspace()) }
+    function sendSelectedToTray(): string { return root.sendSelectedToTray(root.activeWorkspace()) }
+    function sendActiveToTray(): string { return root.sendActiveToTray(root.activeWorkspace()) }
+    function restoreFromTray(value: string): string { return root.restoreFromTray(value) }
+    function trayState(): string { return JSON.stringify({ selected: root.selectedFor(root.activeWorkspace()) === root.traySlot, highlight: root.trayHighlight, items: root.trayItemCount(), parked: root.trayClients.map(function(c) { return c.address }) }) }
     function cycleSlot(value: string): string { return root.cycleSlot(root.activeWorkspace(), Number(value)) }
     function taskbarNext(): string { return root.taskbarCycle(root.activeWorkspace(), 1) }
     function taskbarPrev(): string { return root.taskbarCycle(root.activeWorkspace(), -1) }
@@ -697,6 +883,7 @@ Item {
     target: Hyprland
     function onRawEvent(event) {
       var name = String(event && event.name ? event.name : "")
+      if (name === "configreloaded") root.refreshAnimationsEnabled()
       if (name === "openwindow") root.addClientFromEvent(event)
       else if (name === "closewindow") root.handleCloseWindowEvent(event)
       else if (name === "activewindowv2") {
@@ -729,7 +916,10 @@ Item {
     onTriggered: if (!clientsProcess.running) clientsProcess.running = true
   }
 
-  Component.onCompleted: root.scheduleSync()
+  Component.onCompleted: {
+    root.scheduleSync()
+    root.refreshAnimationsEnabled()
+  }
 
   Variants {
     model: Quickshell.screens
@@ -750,22 +940,56 @@ Item {
         visible: root.sidebarVisible
         anchors { top: true; bottom: true; right: true }
         implicitWidth: Style.space(244)
-        color: Color.bar.background
+        color: "transparent"
         surfaceFormat.opaque: false
         exclusionMode: ExclusionMode.Auto
         WlrLayershell.namespace: "mik-open-clients"
         WlrLayershell.layer: WlrLayer.Top
 
+        // Popups (tray menu, space editor) keep this panel in their focus grab
+        // so it stays usable while they are open, which means a press on the
+        // sidebar never clears the grab. Close them on any sidebar press; the
+        // passive handler sits on top and lets the press reach its target, so
+        // a right-click that opens a menu still does so after this runs.
+        function closePopups() {
+          traySlot.close()
+          spacesBar.editorOpen = false
+        }
+        Rectangle { anchors.fill: parent; z: -2; color: Color.bar.background }
+        Rectangle { anchors.fill: parent; z: -1; color: "black"; opacity: root.dimOpacity }
+        Item {
+          anchors.fill: parent
+          z: 1000
+          PointHandler {
+            acceptedButtons: Qt.AllButtons
+            onActiveChanged: if (active) panel.closePopups()
+          }
+        }
+
+        Components.SpacesBar {
+          id: spacesBar
+          anchors { left: parent.left; right: parent.right; top: parent.top }
+          background: root.sidebarBackground
+          animate: root.animationsEnabled
+        }
+
+        Rectangle {
+          id: spacesSeparator
+          anchors { left: parent.left; right: parent.right; top: spacesBar.bottom }
+          height: 1
+          color: root.separatorColor
+        }
+
         Column {
           id: bottomStack
           anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
-          Components.MediaPlayer { width: parent.width }
-          Components.SidebarDock { width: parent.width }
+          Components.MediaPlayer { width: parent.width; background: root.sidebarBackground; animate: root.animationsEnabled; onOpenSource: function(player) { root.focusPlayerSource(player) } }
+          Components.SidebarDock { width: parent.width; background: root.sidebarBackground; animate: root.animationsEnabled }
         }
 
         Flickable {
           id: slotsFlick
-          anchors { left: parent.left; right: parent.right; top: parent.top; bottom: bottomStack.top }
+          anchors { left: parent.left; right: parent.right; top: spacesSeparator.bottom; bottom: traySlot.top }
           contentWidth: width
           contentHeight: slotsColumn.implicitHeight
           clip: true
@@ -774,16 +998,14 @@ Item {
           boundsBehavior: Flickable.StopAtBounds
 
           Behavior on contentY {
+            enabled: root.animationsEnabled
             NumberAnimation { id: scrollAnim; duration: 180; easing.type: Easing.OutCubic }
           }
 
           function maxY() { return Math.max(0, contentHeight - height) }
-          function scrollBy(dy) {
-            contentY = Math.max(0, Math.min(maxY(), contentY + dy))
-          }
-          // Bring the selected slot into view whenever selection changes.
+          // Bring the selected slot into view whenever selection changes (the tray is pinned).
           function revealSlot(index) {
-            var item = slotsRepeater.itemAt(index)
+            var item = index === root.traySlot ? null : slotsRepeater.itemAt(index)
             if (!item) return
             var top = item.y
             var bottom = item.y + item.height
@@ -818,34 +1040,80 @@ Item {
                     if (root.normalizeAddress(rows[i].address) === normPinned) return true
                   return false
                 }
-                color: Color.bar.background
+                color: root.sidebarBackground
                 border.width: 0
 
+                Item {
+                  visible: slot.isSelected
+                  anchors.fill: parent
+                  clip: true
+                  Rectangle { anchors.fill: parent; color: Color.bar.background }
+                  // Subtle looping coin-style shine sweeping across the selected slot.
+                  Rectangle {
+                    id: selShine
+                    visible: root.animationsEnabled
+                    width: Style.space(70)
+                    height: parent.height * 3
+                    anchors.verticalCenter: parent.verticalCenter
+                    rotation: 20
+                    x: -width * 2
+                    gradient: Gradient {
+                      orientation: Gradient.Horizontal
+                      GradientStop { position: 0.0; color: "transparent" }
+                      GradientStop { position: 0.5; color: Util.alpha(Color.accent, 0.25) }
+                      GradientStop { position: 1.0; color: "transparent" }
+                    }
+                    opacity: 0
+                    SequentialAnimation {
+                      running: slot.isSelected && root.animationsEnabled
+                      loops: Animation.Infinite
+                      ParallelAnimation {
+                        NumberAnimation { target: selShine; property: "x"; from: -selShine.width * 0.5; to: selShine.parent.width - selShine.width * 0.5; duration: 2200 }
+                        SequentialAnimation {
+                          NumberAnimation { target: selShine; property: "opacity"; from: 0; to: 1; duration: 1100; easing.type: Easing.InOutSine }
+                          NumberAnimation { target: selShine; property: "opacity"; from: 1; to: 0; duration: 1100; easing.type: Easing.InOutSine }
+                        }
+                      }
+                      PauseAnimation { duration: 2600 }
+                    }
+                  }
+                  Shape {
+                    anchors { left: parent.left; verticalCenter: parent.verticalCenter }
+                    width: Style.space(7)
+                    height: Style.space(12)
+                    preferredRendererType: Shape.CurveRenderer
+                    ShapePath {
+                      strokeWidth: 0
+                      strokeColor: "transparent"
+                      fillColor: Color.accent
+                      startX: 0; startY: 0
+                      PathLine { x: Style.space(7); y: Style.space(6) }
+                      PathLine { x: 0; y: Style.space(12) }
+                      PathLine { x: 0; y: 0 }
+                    }
+                  }
+                }
+
                 Rectangle {
-                  visible: slot.isSelected || slot.isPinned
+                  visible: slot.isPinned && !slot.isSelected
                   anchors.fill: parent
                   anchors.leftMargin: 44
                   gradient: Gradient {
                     orientation: Gradient.Horizontal
                     GradientStop { position: 0.0; color: "transparent" }
-                    GradientStop {
-                      position: 0.5
-                      color: slot.isPinned
-                        ? Qt.rgba(0.88, 0.69, 0.41, slot.isSelected ? 0.22 : 0.12)
-                        : Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.10)
-                    }
+                    GradientStop { position: 0.5; color: Qt.rgba(0.88, 0.69, 0.41, 0.12) }
                     GradientStop { position: 1.0; color: "transparent" }
                   }
                 }
 
                 Rectangle {
-                  visible: slot.isSelected || slot.isPinned
+                  visible: slot.isPinned
                   anchors { left: parent.left; right: parent.right; top: parent.top }
                   height: Style.space(2)
-                  color: slot.isPinned ? root.yellowColor : Color.accent
+                  color: root.yellowColor
                 }
                 Rectangle {
-                  visible: slot.isSelected || slot.isPinned
+                  visible: slot.isPinned
                   anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
                   height: Style.space(2)
                   color: slot.isPinned ? root.yellowColor : Color.accent
@@ -864,7 +1132,7 @@ Item {
                     width: Style.space(33)
                     anchors.verticalCenter: parent.verticalCenter
                     text: slot.isPinned ? "X" : String(slot.index + 1)
-                    color: slot.isPinned ? root.yellowColor : Color.accent
+                    color: slot.isPinned ? root.yellowColor : slot.isSelected ? Color.bar.text : Color.accent
                     font.family: Style.font.family
                     font.pixelSize: Style.font.title
                     font.weight: Font.Bold
@@ -883,7 +1151,7 @@ Item {
                       visible: !slot.rows.length
                       width: parent.width
                       height: slot.rowHeight
-                      text: "—"
+                      text: "-"
                       color: Color.bar.text
                       opacity: 0.45
                       font.family: Style.font.family
@@ -942,21 +1210,45 @@ Item {
                 }
               }
             }
-          }
 
+          }
         }
 
-        // Wheel scrolls the list; Shift+wheel cycles the selected slot.
+        // Wheel cycles the selected slot (tray included); the list follows via revealSlot.
         MouseArea {
-          anchors.fill: slotsFlick
+          anchors { left: slotsFlick.left; right: slotsFlick.right; top: slotsFlick.top; bottom: traySlot.bottom }
           acceptedButtons: Qt.NoButton
+          property real pending: 0
           onWheel: function(wheel) {
-            var delta = wheel.angleDelta.y || wheel.angleDelta.x || wheel.pixelDelta.y
-            if (!delta) return
-            if (wheel.modifiers & Qt.ShiftModifier) root.scrollSlots(panel.panelWs, delta)
-            else if (wheel.pixelDelta.y && !wheel.angleDelta.y) slotsFlick.scrollBy(-wheel.pixelDelta.y)
-            else slotsFlick.scrollBy(-delta / 120 * Style.space(58))
+            var delta = wheel.angleDelta.y || wheel.angleDelta.x
+            if (!delta && wheel.pixelDelta.y) delta = wheel.pixelDelta.y * 4
             wheel.accepted = true
+            if (!delta) return
+            // Touchpads send small deltas: step once per notch-worth (120).
+            pending += delta
+            if (Math.abs(pending) < 120) return
+            root.scrollSlots(panel.panelWs, pending)
+            pending = 0
+          }
+        }
+
+        // Slot 0: system tray + windows parked on special:tray, pinned under the slot list.
+        Components.TraySlot {
+          id: traySlot
+          anchors { left: parent.left; right: parent.right; bottom: bottomStack.top }
+          height: implicitHeight
+          background: root.sidebarBackground
+          animate: root.animationsEnabled
+          selected: panel.selectedSlot === root.traySlot
+          divider: slotsFlick.contentHeight > slotsFlick.height
+          highlightIndex: root.trayHighlight
+          hiddenClients: root.trayClients
+          onSelectRequested: root.selectTray(panel.panelWs, false)
+          onRestoreClient: function(address) { root.restoreFromTray(address) }
+          onIconCropped: function(address, originalSource, cachedPath) { root.setCroppedIcon(address, originalSource, cachedPath) }
+          Connections {
+            target: root
+            function onTrayActivateRequested(ws, index) { if (ws === panel.panelWs) traySlot.activateEntry(index) }
           }
         }
 
@@ -970,7 +1262,7 @@ Item {
           radius: width / 2
           color: Color.accent
           opacity: scrollAnim.running ? 0.7 : 0.25
-          Behavior on opacity { NumberAnimation { duration: 250 } }
+          Behavior on opacity { enabled: root.animationsEnabled; NumberAnimation { duration: 250 } }
         }
       }
     }

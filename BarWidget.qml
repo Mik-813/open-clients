@@ -15,16 +15,23 @@ BarWidget {
 
   property bool snowPopupOpen: false
   function close() { snowPopupOpen = false }
-  Timer { interval: 3000; running: true; onTriggered: { var w = snowButton.QsWindow.window; console.log("SNOWTEST", w.screen.name, w.screen.x); if (w.screen.x === 0) root.snowPopupOpen = true } }
-  onSnowPopupOpenChanged: console.log("SNOWTEST open", snowPopupOpen, popup.visible)
+
+  // The bar draws an accent "open panel" mark beside whichever module is the
+  // active popout owner. Using a separate owner object keeps popout
+  // coordination (closing when another popup opens) without that mark.
+  QtObject {
+    id: popupOwner
+    function close() { root.snowPopupOpen = false }
+  }
 
   function setSnow(key, value) {
     if (root.service) root.service.setSnowSetting(key, value)
   }
 
-  implicitWidth: buttons.implicitWidth
-  implicitHeight: buttons.implicitHeight
+  implicitWidth: root.vertical ? Math.max(button.implicitWidth, snowButton.implicitWidth) : button.implicitWidth + snowButton.implicitWidth
+  implicitHeight: root.vertical ? button.implicitHeight + snowButton.implicitHeight : Math.max(button.implicitHeight, snowButton.implicitHeight)
 
+  // Column on vertical bars, Row on horizontal ones.
   Grid {
     id: buttons
     anchors.centerIn: parent
@@ -49,7 +56,7 @@ BarWidget {
       text: "󰜗"
       active: root.snowOn
       activeColor: Color.accent
-      tooltipText: "Visual snow (SUPER + ])  · right-click for settings"
+      tooltipText: "Visual snow (SUPER + ]) - right-click for settings"
       onPressed: function(b) {
         if (b === Qt.RightButton) root.snowPopupOpen = !root.snowPopupOpen
         else if (root.service) root.service.toggleSnow()
@@ -61,7 +68,7 @@ BarWidget {
     id: popup
     anchorItem: snowButton
     bar: root.bar
-    owner: root
+    owner: popupOwner
     open: root.snowPopupOpen
     contentWidth: popup.fittedContentWidth(Style.space(280))
     contentHeight: popup.fittedContentHeight(settingsColumn.implicitHeight)
@@ -126,6 +133,8 @@ BarWidget {
             maximum: modelData.max
             step: modelData.step
             integer: modelData.integer
+            fillColor: Commons.Color.popups.text
+            knobColor: Commons.Color.popups.text
             value: parent.current
             onMoved: function(v) { root.setSnow(modelData.key, v) }
             onReleased: function(v) { root.setSnow(modelData.key, v) }

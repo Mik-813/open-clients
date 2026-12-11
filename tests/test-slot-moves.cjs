@@ -38,7 +38,7 @@ test("closeWindowCommand normalizes addresses to 0x prefix and lowercase", () =>
   ])
 })
 
-test("removing a client clears trailing empty slots but keeps the first ten", () => {
+test("removing a client clears trailing empty slots but keeps the first nine", () => {
   const slots = Array.from({ length: 15 }, () => [])
   slots[0] = ["client-a"]
   slots[14] = ["client-b"]
@@ -46,7 +46,7 @@ test("removing a client clears trailing empty slots but keeps the first ten", ()
   const removed = context.removeClient(slots, "client-b")
 
   assert.equal(removed.removed, true)
-  assert.equal(removed.slots.length, 10)
+  assert.equal(removed.slots.length, 9)
   assertSlots(removed.slots[0], ["client-a"])
   assertSlots(slots[14], ["client-b"])
 })
@@ -71,13 +71,13 @@ test("SUPER+SHIFT+UP/DOWN swaps and selects destination without extra focus", ()
   assert.equal(result.focusAddress, "")
 })
 
-test("moving back down trims trailing empty slots but keeps the first ten", () => {
+test("moving back down trims trailing empty slots but keeps the first nine", () => {
   const slots = Array.from({ length: 15 }, () => [])
   slots[0] = ["client-a"]
   const result = context.move(slots, "client-a", 2, true, 0, false)
 
   assert.equal(result.ok, true)
-  assert.equal(result.slots.length, 10)
+  assert.equal(result.slots.length, 9)
   assertSlots(result.slots.slice(0, 3), [[], [], ["client-a"]])
 })
 
@@ -132,4 +132,44 @@ test("cycleOccupied from an empty current slot jumps to the first or last occupi
   const slots = [[], ["a"], [], ["b"]]
   assert.equal(context.cycleOccupied(slots, 0, 1), 1)
   assert.equal(context.cycleOccupied(slots, 0, -1), 3)
+})
+
+test("slotIndexForNumber maps 1..9 to slots and 0 to the tray", () => {
+  assert.equal(context.slotIndexForNumber(1), 0)
+  assert.equal(context.slotIndexForNumber(9), 8)
+  assert.equal(context.slotIndexForNumber(0), context.TRAY_SLOT)
+  assert.equal(context.slotIndexForNumber(10), -1)
+  assert.equal(context.slotIndexForNumber(1.5), -1)
+  assert.equal(context.slotIndexForNumber(NaN), -1)
+})
+
+test("cyclePosition includes the tray as the last position", () => {
+  const T = context.TRAY_SLOT
+  assert.equal(context.cyclePosition(8, 1, 9), T)
+  assert.equal(context.cyclePosition(T, 1, 9), 0)
+  assert.equal(context.cyclePosition(0, -1, 9), T)
+  assert.equal(context.cyclePosition(T, -1, 9), 8)
+  assert.equal(context.cyclePosition(3, 1, 9), 4)
+})
+
+test("cycleIndex wraps and starts at the ends", () => {
+  assert.equal(context.cycleIndex(-1, 1, 3), 0)
+  assert.equal(context.cycleIndex(-1, -1, 3), 2)
+  assert.equal(context.cycleIndex(2, 1, 3), 0)
+  assert.equal(context.cycleIndex(0, -1, 3), 2)
+  assert.equal(context.cycleIndex(0, 1, 0), -1)
+})
+
+test("compactOverflow moves clients from a removed 10th slot into the nearest empty slot", () => {
+  const slots = [["a"], [], ["b"], [], [], [], [], [], [], ["c", "d"]]
+  const result = context.compactOverflow(slots, 9, 9)
+  assertSlots(result.slots, [["a"], ["c", "d"], ["b"], [], [], [], [], [], []])
+  assert.equal(result.selected, 1)
+})
+
+test("compactOverflow keeps overflow when all base slots are full", () => {
+  const slots = [["1"], ["2"], ["3"], ["4"], ["5"], ["6"], ["7"], ["8"], ["9"], ["10"]]
+  const result = context.compactOverflow(slots, 9, context.TRAY_SLOT)
+  assert.equal(result.slots.length, 10)
+  assert.equal(result.selected, context.TRAY_SLOT)
 })

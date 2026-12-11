@@ -102,3 +102,18 @@ test("retries resolving fallback icons on client title update and caches the res
   assert.equal(lookups, lookupsAfterResolved)
 })
 
+
+test("generic tokens like 'google' do not partially match unrelated desktop entries", () => {
+  const entries = [{ id: "Google Maps.desktop", name: "Google Maps", icon: "google-maps" }]
+  const resolve = (name) => {
+    if (name === "google-maps") return "/icons/google-maps.png"
+    if (name === "gemini") return "/icons/gemini.png"
+    return ""
+  }
+  const gemini = { class: "chrome-gemini.google.com__-Default", initialClass: "chrome-gemini.google.com__-Default",
+    title: "Chat - Google Gemini" }
+  assert.equal(icons.sourceFor(gemini, entries, resolve), "/icons/gemini.png")
+
+  const maps = { class: "chrome-maps.google.com__-Default", initialClass: "chrome-maps.google.com__-Default", title: "Google Maps" }
+  assert.equal(icons.sourceFor(maps, entries, resolve), "/icons/google-maps.png")
+})
