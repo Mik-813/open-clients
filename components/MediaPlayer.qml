@@ -149,9 +149,9 @@ Item {
   readonly property bool lightTheme: luminance(Color.background) > luminance(fg)
   readonly property color accentInk: lightTheme ? Color.background : surface
   // Ink for glyphs drawn on top of the accent (play button).
-  readonly property color onAccent: contrast(accent, accentInk) >= contrast(accent, fg) ? accentInk : fg
+  readonly property color accentGlyph: contrast(accent, accentInk) >= contrast(accent, fg) ? accentInk : fg
   // Channel play buttons use the raw theme accent as their fill.
-  readonly property color onThemeAccent: contrast(Color.accent, accentInk) >= contrast(Color.accent, fg) ? accentInk : fg
+  readonly property color themeAccentGlyph: contrast(Color.accent, accentInk) >= contrast(Color.accent, fg) ? accentInk : fg
 
   // --- Geometry ------------------------------------------------------------
   readonly property int radius: Style.cornerRadius
@@ -415,7 +415,7 @@ Item {
               anchors.centerIn: parent
               anchors.horizontalCenterOffset: chip.playing ? 0 : 1
               text: chip.playing ? "󰏤" : "󰐊"
-              color: root.onThemeAccent
+              color: root.themeAccentGlyph
               font.family: Style.font.family
               font.pixelSize: Style.font.bodySmall
             }
@@ -627,7 +627,7 @@ Item {
           anchors.centerIn: parent
           anchors.horizontalCenterOffset: control.icon === "󰐊" ? 1 : 0
           text: control.icon
-          color: control.primary ? root.onAccent : root.fg
+          color: control.primary ? root.accentGlyph : root.fg
           font.family: Style.font.family
           font.pixelSize: control.primary ? Style.font.heading : Style.font.title
         }

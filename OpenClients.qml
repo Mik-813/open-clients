@@ -21,6 +21,12 @@ Item {
   // Per-workspace taskbar state (keyed by workspace id as a string).
   property var slotsByWorkspace: ({})
   property var selectedSlotByWorkspace: ({})
+  // Whether splitstack's tray click-off mouse bind is enabled.
+  property bool trayClickWatch: false
+  onSelectedSlotByWorkspaceChanged: {
+    syncTrayClickWatch(false)
+    syncTrayBlur()
+  }
   property var pinnedByWorkspace: ({})
   property var historyByWorkspace: ({})
   property var activeByWorkspace: ({})
@@ -36,6 +42,8 @@ Item {
   readonly property string trayWorkspaceName: "special:tray"
   readonly property int traySlot: SlotMoves.TRAY_SLOT
   signal trayActivateRequested(int ws, int index)
+  // Hyprland submap (defined in bindings.lua) active while a tray menu is open.
+  readonly property string trayMenuSubmap: "tray-menu"
   readonly property color yellowColor: "#e0af68"
   // Sidebar background = theme bar color + a black layer at dimOpacity on top.
   // sidebarBackground is the flattened equivalent for parts that blend into it.
@@ -194,6 +202,7 @@ Item {
     }
     setSelectedFor(ws, traySlot)
     trayHighlight = 0
+    applyTrayHighlight(ws)
     return "tray"
   }
 
@@ -203,8 +212,122 @@ Item {
     var index = Math.max(0, Math.min(count - 1, trayHighlight))
     var items = trayItemCount()
     if (index >= items) return restoreFromTray(trayClients[index - items].address)
+    if (activeTrayMenu) activeTrayMenu.close()
     trayActivateRequested(ws, index)
     return "activated"
+  }
+
+  // Highlighting a tray entry acts on it: an app's menu opens, a parked
+  // window is previewed on the workspace until the highlight leaves it.
+  function applyTrayHighlight(ws) {
+    if (activeTrayMenu) activeTrayMenu.close()
+    var count = trayEntryCount()
+    if (!count) {
+      hideTrayPreview(true)
+      return "empty"
+    }
+    var index = Math.max(0, Math.min(count - 1, trayHighlight))
+    var items = trayItemCount()
+    if (index >= items) return showTrayPreview(ws, trayClients[index - items].address)
+    hideTrayPreview(true)
+    trayMenuRequested(ws, index)
+    return activeTrayMenu ? "menu" : "highlighted"
+  }
+
+  // ---- parked-window preview ------------------------------------------------
+
+  // The parked window shown while highlighted. It stays listed in trayClients
+  // (see loadClients) and never enters a slot.
+  property string trayPreviewAddress: ""
+  property int trayPreviewWs: 0
+  property string trayPreviewReturn: ""
+
+  function isTrayPreview(address) {
+    return trayPreviewAddress !== "" && normalizeAddress(address) === trayPreviewAddress
+  }
+
+  function showTrayPreview(ws, address) {
+    var target = normalizeAddress(address)
+    if (target === trayPreviewAddress) return "preview"
+    var returnTo = trayPreviewAddress ? trayPreviewReturn : ""
+    if (!trayPreviewAddress) {
+      var active = activeClientFor(ws)
+      returnTo = active ? normalizeAddress(active.address) : ""
+    }
+    hideTrayPreview(false)
+    trayPreviewAddress = target
+    trayPreviewWs = ws
+    trayPreviewReturn = returnTo
+    Quickshell.execDetached(["sh", "-c",
+      "hyprctl dispatch \"$1\" >/dev/null && hyprctl dispatch \"$2\" >/dev/null && hyprctl dispatch \"$3\" >/dev/null", "sh",
+      "hl.dsp.window.move({ workspace = '" + ws + "', follow = false, window = 'address:" + target + "' })",
+      "function() require('splitstack').set_visible(" + ws + ", '" + target + "') end",
+      "hl.dsp.focus({ window = 'address:" + target + "' })"])
+    return "preview"
+  }
+
+  // Sends the previewed window back to the tray. `restore` brings back the
+  // window that was visible before the preview (when nothing else takes over).
+  function hideTrayPreview(restore) {
+    if (!trayPreviewAddress) return
+    var target = trayPreviewAddress
+    var ws = trayPreviewWs
+    var returnTo = trayPreviewReturn
+    trayPreviewAddress = ""
+    trayPreviewReturn = ""
+    var commands = [trayCommand(target)]
+    if (restore) {
+      commands.push("function() require('splitstack').set_visible(" + ws + ", '" + (returnTo || "none") + "') end")
+      if (returnTo && clientForAddress(returnTo)) commands.push("hl.dsp.focus({ window = 'address:" + returnTo + "' })")
+    }
+    var script = commands.map(function(_, i) { return "hyprctl dispatch \"$" + (i + 1) + "\" >/dev/null" }).join(" && ")
+    Quickshell.execDetached(["sh", "-c", script, "sh"].concat(commands))
+  }
+
+  // Blur: the tray lost the selection (or the workspace changed).
+  function syncTrayBlur() {
+    if (trayPreviewAddress && (selectedFor(trayPreviewWs) !== traySlot || activeWorkspace() !== trayPreviewWs))
+      hideTrayPreview(false)
+    if (activeTrayMenu && selectedFor(activeWorkspace()) !== traySlot) activeTrayMenu.close()
+  }
+
+  // The TraySlot whose menu is open; keys in the tray-menu submap drive it.
+  property var activeTrayMenu: null
+  property bool traySubmapOn: false
+  signal trayMenuRequested(int ws, int index)
+
+  // Coalesced: moving the highlight closes one menu and opens the next in the
+  // same turn, and separate dispatches could land out of order.
+  function syncTraySubmap() {
+    var on = !!activeTrayMenu
+    if (on === traySubmapOn) return
+    traySubmapOn = on
+    Quickshell.execDetached(["hyprctl", "dispatch",
+      "hl.dsp.submap('" + (on ? trayMenuSubmap : "reset") + "')"])
+  }
+
+  function trayMenuOpenChanged(slot, open) {
+    if (open) {
+      if (activeTrayMenu && activeTrayMenu !== slot) activeTrayMenu.close()
+      activeTrayMenu = slot
+    } else if (activeTrayMenu === slot) {
+      activeTrayMenu = null
+    }
+    Qt.callLater(syncTraySubmap)
+  }
+
+  function trayMenuKey(action, value) {
+    var menu = activeTrayMenu
+    if (!menu) {
+      traySubmapOn = true
+      syncTraySubmap()
+      return "closed"
+    }
+    if (action === "move") return menu.menuMove(Number(value) < 0 ? -1 : 1)
+    if (action === "activate") return menu.menuActivate()
+    if (action === "back") return menu.menuBack()
+    menu.close()
+    return "closed"
   }
 
   function trayCommand(address) {
@@ -252,6 +375,11 @@ Item {
     if (!parked) return "not in tray"
     var target = normalizeAddress(parked.address)
     var ws = activeWorkspace()
+    // A previewed window is already here; keep it instead of sending it back.
+    if (isTrayPreview(target)) {
+      trayPreviewAddress = ""
+      trayPreviewReturn = ""
+    }
     trayClients = trayClients.filter(function(entry) { return normalizeAddress(entry.address) !== target })
     var client = Object.assign({}, parked)
     client.workspace = { id: ws }
@@ -331,6 +459,31 @@ Item {
     for (var key in selectedSlotByWorkspace) next[key] = selectedSlotByWorkspace[key]
     next[String(ws)] = index
     selectedSlotByWorkspace = next
+  }
+
+  function anyTraySelected() {
+    for (var key in selectedSlotByWorkspace)
+      if (Number(selectedSlotByWorkspace[key]) === traySlot) return true
+    return false
+  }
+
+  // Enables splitstack's mouse bind only while some workspace has the tray
+  // selected, so ordinary clicks never spawn an IPC call.
+  function syncTrayClickWatch(force) {
+    var on = anyTraySelected()
+    if (!force && on === trayClickWatch) return
+    trayClickWatch = on
+    Quickshell.execDetached(["hyprctl", "dispatch",
+      "function() require('splitstack').set_tray_click_watch(" + on + ") end"])
+  }
+
+  // A click inside an app window while the tray is selected moves the
+  // selection to that window's slot.
+  function trayClickOff(address) {
+    var client = clientForAddress(address)
+    if (!client) return "not found"
+    if (selectedFor(Number(client.workspace.id)) !== traySlot) return "ignored"
+    return selectAddress(address)
   }
 
   function pinnedAddressFor(ws) { return String(pinnedByWorkspace[String(ws)] || "") }
@@ -532,6 +685,7 @@ Item {
       var index = SlotMoves.cycleIndex(trayHighlight, direction, trayEntryCount())
       if (index < 0) return "empty"
       trayHighlight = index
+      applyTrayHighlight(ws)
       return "tray " + index
     }
     var pinnedSlot = slotForAddress(ws, pinnedAddressFor(ws))
@@ -773,8 +927,12 @@ Item {
     var live = all.filter(function(client) {
       return client.mapped && !client.hidden && !closingAddresses[normalizeAddress(client.address)]
     })
-    var parked = live.filter(function(client) { return root.isTrayClient(client) })
-    var visible = live.filter(function(client) { return !root.isTrayClient(client) })
+    if (trayPreviewAddress && !liveAddresses[trayPreviewAddress]) {
+      trayPreviewAddress = ""
+      trayPreviewReturn = ""
+    }
+    var parked = live.filter(function(client) { return root.isTrayClient(client) || root.isTrayPreview(client.address) })
+    var visible = live.filter(function(client) { return !root.isTrayClient(client) && !root.isTrayPreview(client.address) })
 
     var signature = JSON.stringify(live.map(function(client) {
       return [client.address, client.workspace && client.workspace.id, client.title,
@@ -839,7 +997,7 @@ Item {
     function sendSelectedToTray(): string { return root.sendSelectedToTray(root.activeWorkspace()) }
     function sendActiveToTray(): string { return root.sendActiveToTray(root.activeWorkspace()) }
     function restoreFromTray(value: string): string { return root.restoreFromTray(value) }
-    function trayState(): string { return JSON.stringify({ selected: root.selectedFor(root.activeWorkspace()) === root.traySlot, highlight: root.trayHighlight, items: root.trayItemCount(), parked: root.trayClients.map(function(c) { return c.address }) }) }
+    function trayState(): string { return JSON.stringify({ selected: root.selectedFor(root.activeWorkspace()) === root.traySlot, highlight: root.trayHighlight, items: root.trayItemCount(), parked: root.trayClients.map(function(c) { return c.address }), menu: root.activeTrayMenu ? root.activeTrayMenu.menuState() : null }) }
     function cycleSlot(value: string): string { return root.cycleSlot(root.activeWorkspace(), Number(value)) }
     function taskbarNext(): string { return root.taskbarCycle(root.activeWorkspace(), 1) }
     function taskbarPrev(): string { return root.taskbarCycle(root.activeWorkspace(), -1) }
@@ -851,6 +1009,11 @@ Item {
     function reloadPinned(): string { root.reloadPinned(); return "ok" }
     function selectPinnedSlot(): string { return root.selectPinnedSlot() }
     function selectAddress(value: string): string { return root.selectAddress(value) }
+    function trayClickOff(value: string): string { return root.trayClickOff(value) }
+    function trayMenuMove(value: string): string { return root.trayMenuKey("move", value) }
+    function trayMenuActivate(): string { return root.trayMenuKey("activate", "") }
+    function trayMenuBack(): string { return root.trayMenuKey("back", "") }
+    function trayMenuClose(): string { return root.trayMenuKey("close", "") }
     function selectedSlotIndex(): string { return String(root.selectedFor(root.activeWorkspace())) }
     function toggleSidebar(): string { return root.toggleSidebar() }
     function sidebarVisible(): string { return String(root.sidebarVisible) }
@@ -883,7 +1046,10 @@ Item {
     target: Hyprland
     function onRawEvent(event) {
       var name = String(event && event.name ? event.name : "")
-      if (name === "configreloaded") root.refreshAnimationsEnabled()
+      if (name === "configreloaded") {
+        root.refreshAnimationsEnabled()
+        root.syncTrayClickWatch(true)
+      }
       if (name === "openwindow") root.addClientFromEvent(event)
       else if (name === "closewindow") root.handleCloseWindowEvent(event)
       else if (name === "activewindowv2") {
@@ -900,7 +1066,10 @@ Item {
       }
       if (root.eventNeedsSync(name)) root.scheduleSync()
     }
-    function onFocusedWorkspaceChanged() { root.scheduleSync() }
+    function onFocusedWorkspaceChanged() {
+      root.syncTrayBlur()
+      root.scheduleSync()
+    }
   }
 
   Process {
@@ -919,6 +1088,7 @@ Item {
   Component.onCompleted: {
     root.scheduleSync()
     root.refreshAnimationsEnabled()
+    root.syncTrayClickWatch(true)
   }
 
   Variants {
@@ -975,7 +1145,7 @@ Item {
 
         Rectangle {
           id: spacesSeparator
-          anchors { left: parent.left; right: parent.right; top: spacesBar.bottom }
+          anchors { left: parent.left; right: parent.right; top: spacesBar.bottom; leftMargin: Style.space(12); rightMargin: Style.space(12) }
           height: 1
           color: root.separatorColor
         }
@@ -1249,7 +1419,10 @@ Item {
           Connections {
             target: root
             function onTrayActivateRequested(ws, index) { if (ws === panel.panelWs) traySlot.activateEntry(index) }
+            function onTrayMenuRequested(ws, index) { if (ws === panel.panelWs) traySlot.openMenuForEntry(index) }
           }
+          onMenuOpenChanged: root.trayMenuOpenChanged(traySlot, menuOpen)
+          Component.onDestruction: if (root.activeTrayMenu === traySlot) root.trayMenuOpenChanged(traySlot, false)
         }
 
         Rectangle {

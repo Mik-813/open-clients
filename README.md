@@ -119,6 +119,11 @@ Besides tray apps, the row lists windows parked on the hidden
 activating it from the keyboard, moves it back to the current workspace into
 a slot and focuses it.
 
+While the tray is selected, left-clicking inside an app window selects that
+window's slot (even if it was already focused). `splitstack.lua` installs a
+non-consuming `mouse:272` bind that the shell enables only while the tray
+is selected.
+
 Keys (`~/.config/hypr/bindings.lua`):
 
 - `SUPER + 0` - select the tray (same selected styling as slots); press again
@@ -129,8 +134,30 @@ Keys (`~/.config/hypr/bindings.lua`):
 - `SUPER + SHIFT + 0` - send the focused window to the tray.
 - `SUPER + J/K` (or Up/Down) - cycle slots; the tray is the last position.
 
+Highlighting an entry acts on it, no extra key needed:
+
+- A tray app with a menu opens that menu (first row highlighted). Apps
+  without a menu just stay highlighted; `SUPER + 0` activates them.
+- A parked window is previewed: it is shown and focused on the current
+  workspace while highlighted, and goes back to the tray on blur (highlight
+  moves on, another slot is selected or focused, workspace change).
+  `SUPER + 0` keeps it for good (restores it into a slot).
+
+While a tray menu is open the shell switches Hyprland to the `tray-menu`
+submap (and back to the default when the menu closes, whether by keys,
+activation, an outside click or the highlight moving on). Slot/taskbar keys
+(`SUPER + Tab`, `SUPER + 0-9`, `SUPER + J/K/Up/Down`) stay bound in it:
+
+- `Down/J`, `Up/K` - move the highlight (skips separators and disabled rows,
+  wraps).
+- `Enter/Right/L/Space` - trigger the row, or enter its submenu.
+- `Left/H/Backspace` - back out of a submenu; closes the menu at the top level.
+- `Escape`, or any other key - close the menu.
+
 IPC: `selectTray`, `activateTraySelection`, `sendSelectedToTray`,
-`sendActiveToTray`, `restoreFromTray <address>`, `trayState`.
+`sendActiveToTray`, `restoreFromTray <address>`, `trayState` (includes the
+open menu's depth/highlight), `trayClickOff <address>`,
+`trayMenuMove <1|-1>`, `trayMenuActivate`, `trayMenuBack`, `trayMenuClose`.
 
 ### Visual snow
 

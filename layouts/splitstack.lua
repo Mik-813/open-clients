@@ -627,5 +627,82 @@ function M.set_visible(ws, arg)
     end
 end
 
+---------------------------------------------------------------------------
+-- Tray click-off: while the taskbar's tray slot is selected, a click inside
+-- an app window tells the taskbar to select that window's slot (the window
+-- may already be focused, in which case Hyprland emits no focus event).
+-- The bind is non-consuming and only enabled while the tray is selected.
+---------------------------------------------------------------------------
+local function vec(v)
+    if type(v) ~= "table" then return nil end
+    local x, y = v.x or v[1], v.y or v[2]
+    if x == nil or y == nil then return nil end
+    return x, y
+end
+
+local function window_contains(w, px, py)
+    local x, y = vec(w.at)
+    local ww, wh = vec(w.size)
+    if not (x and ww) then return false end
+    return px >= x and px < x + ww and py >= y and py < y + wh
+end
+
+local function window_at_cursor()
+    local cx, cy = vec(hl.get_cursor_pos and hl.get_cursor_pos())
+    if not cx then return nil end
+    local mon = hl.get_monitor_at_cursor and hl.get_monitor_at_cursor()
+    local visible = {}
+    if mon then
+        if mon.active_workspace then visible[mon.active_workspace.id] = true end
+        if mon.active_special_workspace then visible[mon.active_special_workspace.id] = true end
+    end
+    local function eligible(w)
+        if not w or w.hidden or w.mapped == false then return false end
+        local ws = w.workspace and w.workspace.id
+        if mon and not visible[ws] then return false end
+        return window_contains(w, cx, cy)
+    end
+    -- The focused window is on top of anything it overlaps; then floats.
+    local active = hl.get_active_window and hl.get_active_window()
+    if eligible(active) then return active end
+    local tiled = nil
+    for _, w in ipairs(hl.get_windows and hl.get_windows() or {}) do
+        if eligible(w) then
+            if w.floating then return w end
+            tiled = tiled or w
+        end
+    end
+    return tiled
+end
+
+local function on_tray_click()
+    pcall(function()
+        local w = window_at_cursor()
+        local addr = w and w.address and tostring(w.address):lower()
+        if addr and addr:match("^0x%x+$") then
+            os.execute(string.format("omarchy-shell -q mik.open-clients trayClickOff %s >/dev/null 2>&1 &", addr))
+        end
+    end)
+end
+
+local tray_click_bind = nil
+pcall(function()
+    tray_click_bind = hl.bind("mouse:272", on_tray_click, {
+        non_consuming = true,
+        description = "Taskbar: select clicked window's slot when the tray is selected",
+    })
+    if tray_click_bind then tray_click_bind:set_enabled(false) end
+end)
+
+function M.set_tray_click_watch(on)
+    if not tray_click_bind then return end
+    pcall(function() tray_click_bind:set_enabled(on and true or false) end)
+end
+
+function M.tray_click_watch_enabled()
+    return tray_click_bind ~= nil and tray_click_bind:is_enabled()
+end
+
+M._on_tray_click = on_tray_click
 M._state = S -- for debugging: hyprctl repl 'return require("splitstack")._state'
 return M

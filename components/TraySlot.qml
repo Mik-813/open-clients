@@ -74,6 +74,89 @@ Item {
     return "activated"
   }
 
+  // Keyboard highlight: open the app's menu with the first row highlighted.
+  // Menu-less items stay highlighted until activated (SUPER + 0).
+  function openMenuForEntry(index) {
+    var entry = entries[index]
+    if (!entry || entry.kind === "window") return "ignored"
+    var tile = tileRepeater.itemAt(index)
+    if (!entry.item.menu || !tile) return "highlighted"
+    openTrayMenu(entry.item, tile)
+    return "menu"
+  }
+
+  // ---- keyboard menu navigation -------------------------------------------
+
+  property int menuHighlight: -1
+
+  function menuRowNavigable(i) {
+    var row = trayMenuRepeater.itemAt(i)
+    return !!row && row.navigable
+  }
+
+  function menuMove(direction) {
+    if (!menuOpen) return "closed"
+    var count = trayMenuRepeater.count
+    if (!count) return "empty"
+    var step = direction < 0 ? -1 : 1
+    var i = menuHighlight < 0 ? (step > 0 ? -1 : count) : menuHighlight
+    for (var n = 0; n < count; n++) {
+      i = (i + step + count) % count
+      if (menuRowNavigable(i)) {
+        menuHighlight = i
+        revealMenuRow(i)
+        return "ok"
+      }
+    }
+    return "empty"
+  }
+
+  function revealMenuRow(i) {
+    var row = trayMenuRepeater.itemAt(i)
+    if (!row) return
+    if (row.y < trayMenuFlick.contentY) trayMenuFlick.contentY = row.y
+    else if (row.y + row.height > trayMenuFlick.contentY + trayMenuFlick.height)
+      trayMenuFlick.contentY = row.y + row.height - trayMenuFlick.height
+  }
+
+  function menuActivate() {
+    if (!menuOpen) return "closed"
+    if (!menuRowNavigable(menuHighlight)) return menuMove(1)
+    var row = trayMenuRepeater.itemAt(menuHighlight)
+    if (row.modelData.hasChildren) {
+      trayMenuFlick.contentY = 0
+      enterSubmenu(row.modelData, row.rowText)
+      return "submenu"
+    }
+    row.modelData.triggered()
+    close()
+    return "triggered"
+  }
+
+  function menuBack() {
+    if (!menuOpen) return "closed"
+    if (submenuDepth > 0) {
+      trayMenuFlick.contentY = 0
+      leaveSubmenu()
+      return "back"
+    }
+    close()
+    return "closed"
+  }
+
+  function menuState() {
+    var row = trayMenuRepeater.itemAt(menuHighlight)
+    return { depth: submenuDepth, highlight: menuHighlight, text: row ? row.rowText : "" }
+  }
+
+  // The model fills asynchronously after opening or changing level.
+  function highlightFirstMenuRow() {
+    menuHighlight = -1
+    if (menuOpen) menuMove(1)
+  }
+
+  onCurrentChildrenChanged: Qt.callLater(highlightFirstMenuRow)
+
   // ---- context menu -------------------------------------------------------
   // QsMenuEntry/SystemTrayItem.display() needs Quickshell in QApplication
   // mode, which Omarchy's shell is not, so the menu is rendered in-shell the
@@ -264,7 +347,9 @@ Item {
           spacing: 0
 
           Repeater {
+            id: trayMenuRepeater
             model: root.currentChildren
+            onCountChanged: if (root.menuHighlight < 0 || !root.menuRowNavigable(root.menuHighlight)) Qt.callLater(root.highlightFirstMenuRow)
 
             delegate: Item {
               id: menuRow
@@ -277,6 +362,8 @@ Item {
               readonly property bool rootTitleEntry: atRoot && index === 0 && modelData.hasChildren && rowText.toLowerCase() === activeTitle.toLowerCase()
               readonly property bool leadingSeparator: atRoot && modelData.isSeparator && index <= 1
               readonly property bool hiddenRow: rootTitleEntry || leadingSeparator
+              readonly property bool navigable: !hiddenRow && !modelData.isSeparator && modelData.enabled
+              readonly property bool keyHighlighted: root.menuHighlight === index && navigable
 
               visible: !hiddenRow
               width: trayMenuColumn.width
@@ -294,7 +381,7 @@ Item {
                 visible: !menuRow.modelData.isSeparator
                 anchors.fill: parent
                 radius: Math.max(2, Style.cornerRadius)
-                color: rowMouse.containsMouse && menuRow.modelData.enabled ? Style.hoverFillFor(Color.popups.text, Color.popups.text) : "transparent"
+                color: menuRow.keyHighlighted ? Style.hoverFillFor(Color.popups.text, Color.popups.text) : "transparent"
               }
               Text {
                 textFormat: Text.PlainText
@@ -352,6 +439,7 @@ Item {
                 hoverEnabled: true
                 enabled: !menuRow.modelData.isSeparator && menuRow.modelData.enabled
                 cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                onContainsMouseChanged: if (containsMouse && menuRow.navigable) root.menuHighlight = menuRow.index
                 onClicked: {
                   if (root.menuLevelSettling) return
                   if (menuRow.modelData.hasChildren) {
@@ -453,7 +541,7 @@ Item {
     HoverHandler { id: gutterHover }
     PanelToolTip {
       visible: gutterHover.hovered
-      text: "SUPER + 0 select tray\nSUPER + ALT + 0 send window to tray"
+      text: "SUPER + 0 select tray\nSUPER + Tab highlight next (opens its menu / previews window)\nSUPER + 0 again activate / restore\nSUPER + ALT + 0 send window to tray"
     }
   }
 
