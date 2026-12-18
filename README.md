@@ -7,7 +7,7 @@ numbered slots and provides slot navigation, movement, and close actions.
 
 - `OpenClients.qml` - plugin entry point and slot state/UI.
 - `BarWidget.qml` - bar buttons: sidebar toggle (`SUPER + B`) and visual snow toggle
-  (`SUPER + ]`, right-click for settings); both use the theme accent color.
+  (`SUPER + '`, right-click for settings); both use the theme accent color.
 - `components/` - reusable QML components:
   - `ClientIcon.qml` - client icon rendering.
   - `MediaPlayer.qml` - full-width MPRIS player band (browser music, Spotify, ...) with blurred cover art,
@@ -16,20 +16,25 @@ numbered slots and provides slot navigation, movement, and close actions.
   - `SpacesBar.qml` - Zen-style spaces tabs (with editor and tooltips) pinned to the top of the sidebar.
   - `TraySlot.qml` - slot 0: system tray plus windows parked on `special:tray`, pinned under the slot list.
   - `SidebarDock.qml` - clock docked at the bottom of the sidebar.
-- `lib/` - JavaScript helpers for slot operations, client icon lookup/cache, player source lookup and the media artwork tint.
-- `scripts/` - icon processing utilities.
-- `layouts/` - the `splitstack` Hyprland Lua layout shipped alongside the plugin.
+- `lib/` - JavaScript helpers for slot operations, client icon lookup/cache, player source lookup, media artwork tint, and visual snow state.
+- `scripts/` - icon processing utilities plus offline Docker tool containers (`scripts/test/`, `scripts/lint/`).
+- `script/` + `run.sh` - modular project runner with interactive TUI for host setup/restoration, status, reload, lint, and tests (see `docs/runner.md`).
+- `layouts/` - Hyprland Lua files shipped alongside the plugin (`splitstack.lua`, post-toggles `hypr-setup.lua`, and plugin `bindings.lua`).
+- `hooks/post-update.d/` - Omarchy post-update hook keeping `lua:splitstack` active after `omarchy update`.
 - `tests/` - Node.js tests for the JavaScript helpers and Lua tests for the layout.
 - `manifest.json` - Omarchy plugin metadata.
 
 `~/.config/hypr/splitstack.lua` is a compatibility loader for the layout in
-`layouts/splitstack.lua`.
+`layouts/splitstack.lua`. Run `./run.sh setup` to configure or restore the full
+Hyprland/Omarchy setup (layout enforcement, keybindings, bar/dock placement,
+post-update hook, and visual snow state).
 
 ## Sidebar
 
 There are 9 window slots (`SUPER + 1..9`) followed by the tray row (slot 0,
-`SUPER + 0`). The mouse wheel cycles the selected slot (tray included, wraps)
-and the list scrolls automatically to keep the selection visible.
+pinned below the slot list). The mouse wheel over the slot list cycles the
+selected window slot (wraps) and the list scrolls automatically to keep the
+selection visible.
 Top to bottom: spaces tabs, the scrolling slot list, the tray row pinned to
 the bottom of the slot area (never scrolled away), then the
 player and clock pinned below it. The player hides when no MPRIS player is
@@ -103,21 +108,22 @@ reload); with animations off, every transition is instant.
 
 The tray is "slot 0", pinned to the bottom of the slot area and built like a
 slot row: accent `0` in the number gutter, same margins, 58px minimum height,
-46px tiles, and the same accent lines plus gradient when selected (a hairline
-separates it from the slot list only while that list scrolls).
+46px tiles, and the same accent styling when a tray program is actively
+selected (a hairline separates it from the slot list only while that list
+scrolls).
 
-When the tray is not selected it reads like a one-client slot row: a tray
-glyph and "N in background". Selecting it (`SUPER + 0`, wheel, `SUPER + J/K`
-or clicking the row) expands it to the icons in 46px tiles (55% opacity, full
-opacity on hover or keyboard highlight), wrapping into evenly balanced rows. Left
-click activates (or opens the menu for menu-only items), right click opens
-the item's menu, middle click is secondary activate, and hovering shows the
-item name.
+Tray apps and parked windows are always visible as 46px icon tiles (wrapping
+into evenly balanced rows; only an empty tray shows "Tray empty"). Unselected
+tiles render at 55% opacity (full opacity on hover or active keyboard
+selection), while the last-selected program keeps a low-opacity accent
+selection border (75% icon opacity) after the tray blurs. Left click activates
+(or opens the menu for menu-only items), right click opens the item's menu,
+middle click is secondary activate, and hovering shows the item name.
 
 Besides tray apps, the row lists windows parked on the hidden
 `special:tray` workspace (they leave the slots). Clicking a parked window, or
-activating it from the keyboard, moves it back to the current workspace into
-a slot and focuses it.
+opening it from the keyboard, moves it back to the current workspace into a
+slot and focuses it.
 
 While the tray is selected, left-clicking inside an app window selects that
 window's slot (even if it was already focused). `splitstack.lua` installs a
@@ -126,47 +132,54 @@ is selected.
 
 Keys (`~/.config/hypr/bindings.lua`):
 
-- `SUPER + 0` - select the tray (same selected styling as slots); press again
-  to activate the highlighted item.
-- `SUPER + Tab` / `SUPER + SHIFT + Tab` - while the tray is selected, move the
-  highlight over tray apps and parked windows.
-- `SUPER + ALT + 0` - send the selected slot's window(s) to the tray.
+- `SUPER + 0` (or clicking the tray row) - select the tray slot without
+  affecting slot scrolling or regular slot cycling.
+- `SUPER + [` / `SUPER + ]` - select the previous / next tray program
+  (wraps; does not auto-open tray menus).
+- `SUPER + \` - act on the selected (or last-selected) tray program: open/close
+  its menu, activate menu-less apps directly, or restore a parked window into a
+  slot.
 - `SUPER + SHIFT + 0` - send the focused window to the tray.
-- `SUPER + J/K` (or Up/Down) - cycle slots; the tray is the last position.
+- `SUPER + SHIFT + 1-9` - when a parked window is selected in the tray, restore
+  and move that parked window into slot 1-9 (shifting any occupant to the
+  nearest empty slot).
+- `SUPER + J/K` (or Up/Down) - cycle window slots only (never enters the tray).
 
-Highlighting an entry acts on it, no extra key needed:
+Selecting a tray entry with `SUPER + [` / `SUPER + ]`:
 
-- A tray app with a menu opens that menu (first row highlighted). Apps
-  without a menu just stay highlighted; `SUPER + 0` activates them.
+- Tray apps are highlighted without opening their menu; press `SUPER + \` to
+  open the menu (or activate menu-less apps).
 - A parked window is previewed: it is shown and focused on the current
-  workspace while highlighted, and goes back to the tray on blur (highlight
-  moves on, another slot is selected or focused, workspace change).
-  `SUPER + 0` keeps it for good (restores it into a slot).
+  workspace while selected, and goes back to the tray on blur (selection moves
+  on, a window slot is selected or focused, workspace change). `SUPER + \`
+  restores it into a slot permanently, and `SUPER + SHIFT + 1-9` restores it
+  directly into that slot.
 
 While a tray menu is open the shell switches Hyprland to the `tray-menu`
 submap (and back to the default when the menu closes, whether by keys,
-activation, an outside click or the highlight moving on). Slot/taskbar keys
-(`SUPER + Tab`, `SUPER + 0-9`, `SUPER + J/K/Up/Down`) stay bound in it:
+activation, an outside click or stepping with `SUPER + [` / `SUPER + ]`).
+Tray and slot/taskbar keys (`SUPER + [` / `]`, `SUPER + \`, `SUPER + 0`,
+`SUPER + Tab`, `SUPER + 1-9`, `SUPER + J/K/Up/Down`) stay bound in it:
 
 - `Down/J`, `Up/K` - move the highlight (skips separators and disabled rows,
   wraps).
 - `Enter/Right/L/Space` - trigger the row, or enter its submenu.
 - `Left/H/Backspace` - back out of a submenu; closes the menu at the top level.
-- `Escape`, or any other key - close the menu.
+- `Escape`, `SUPER + \`, or any other key - close the menu.
 
-IPC: `selectTray`, `activateTraySelection`, `sendSelectedToTray`,
-`sendActiveToTray`, `restoreFromTray <address>`, `trayState` (includes the
-open menu's depth/highlight), `trayClickOff <address>`,
-`trayMenuMove <1|-1>`, `trayMenuActivate`, `trayMenuBack`, `trayMenuClose`.
+IPC: `trayPrev`, `trayNext`, `openTrayMenu`, `activateTraySelection`,
+`sendSelectedToTray`, `sendActiveToTray`, `restoreFromTray <address>`,
+`trayState` (includes the previewed address and open menu's depth/highlight),
+`trayClickOff <address>`, `trayMenuMove <1|-1>`, `trayMenuActivate`,
+`trayMenuBack`, `trayMenuClose`.
 
 ### Visual snow
 
-A click-through fullscreen noise layer on every monitor. Toggle with the bar
-button, `SUPER + ]` (bound in `~/.config/hypr/bindings.lua`) or IPC; right-click
-the button for intensity / grain / speed / mono settings. State lives in
-`~/.cache/omarchy/open-clients/snow.json`. Visual snow starts enabled by default
-when no enabled state has been saved; an explicit off setting remains off at
-startup.
+A click-through fullscreen noise layer on every monitor. Visual snow always
+starts **enabled** on startup/login, while your tuning (`intensity`, `grain`,
+`fps`, `mono`) persists in `~/.cache/omarchy/open-clients/snow.json`. Toggle it
+for the current session with the bar button, `SUPER + '` (bound via
+`layouts/bindings.lua`), or IPC; right-click the bar button for settings.
 
 ```sh
 omarchy-shell mik.open-clients toggleSnow
@@ -174,13 +187,16 @@ omarchy-shell mik.open-clients setSnow intensity 0.3
 ```
 
 The service is `keepLoaded`, so changes to `OpenClients.qml` or its components
-need `omarchy-restart-shell` rather than a plugin hot-reload.
+need `omarchy restart shell` (or `./run.sh reload`) rather than a plugin hot-reload.
 
-## Tests
+## Runner & Tests
 
-Run the helper tests with:
+See [`docs/runner.md`](docs/runner.md) for full runner usage.
 
 ```sh
-node --test tests/*.cjs
-lua tests/test-splitstack.lua
+./run.sh setup   # restore/apply Hyprland layout, bindings, bar, hook, snow, and reload
+./run.sh status  # inspect live Hyprland layout, hooks, and visual snow state
+./run.sh check   # run offline Docker lint + unit tests + omarchy plugin validate
+./run.sh test    # run JS and Lua unit tests in Docker
+./run.sh lint    # run ShellCheck, Lua, JS, Python, and JSON checks in Docker
 ```

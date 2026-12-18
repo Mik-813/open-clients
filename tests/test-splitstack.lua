@@ -46,7 +46,8 @@ _G.hl = {
     end
 }
 
-local splitstack = dofile("/home/mik/.config/omarchy/plugins/mik.open-clients/layouts/splitstack.lua")
+local script_dir = debug.getinfo(1, "S").source:match("^@(.*/)") or "./"
+local splitstack = dofile(script_dir .. "../layouts/splitstack.lua")
 
 local function assert_eq(actual, expected, msg)
     if actual ~= expected then

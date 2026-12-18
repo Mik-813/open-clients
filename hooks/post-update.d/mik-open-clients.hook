@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Omarchy post-update hook for mik.open-clients.
+# Keeps lua:splitstack active after Omarchy updates or migrations touch
+# ~/.local/state/omarchy/workspace-layouts/.
+
+set -euo pipefail
+
+CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
+PLUGIN_DIR="$CONFIG_HOME/omarchy/plugins/mik.open-clients"
+
+if [ -x "$PLUGIN_DIR/run.sh" ]; then
+  exec "$PLUGIN_DIR/run.sh" setup --post-update
+fi
+
+# Fallback if the plugin directory was moved: clear stale workspace-layout
+# overrides and reload Hyprland if it is running.
+STATE_HOME="${XDG_STATE_HOME:-$HOME/.local/state}"
+LAYOUTS_DIR="$STATE_HOME/omarchy/workspace-layouts"
+if [ -d "$LAYOUTS_DIR" ]; then
+  find "$LAYOUTS_DIR" -maxdepth 1 -type f -name '*.lua' -delete
+fi
+if command -v omarchy >/dev/null 2>&1; then
+  omarchy restart hyprctl >/dev/null 2>&1 || true
+fi

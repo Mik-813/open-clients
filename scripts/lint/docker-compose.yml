@@ -1,0 +1,12 @@
+name: mik-open-clients-lint
+
+services:
+  lint:
+    build: .
+    image: mik-open-clients-lint
+    network_mode: none
+    user: "${TOOL_UID:-1000}:${TOOL_GID:-1000}"
+    environment:
+      HOME: /tmp
+    volumes:
+      - ../..:/work/repo

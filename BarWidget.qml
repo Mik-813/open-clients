@@ -10,7 +10,7 @@ BarWidget {
 
   readonly property var service: bar?.shell?.serviceFor("mik.open-clients")
   readonly property bool shown: service ? service.sidebarVisible : true
-  readonly property bool snowOn: service ? service.snowEnabled : false
+  readonly property bool snowOn: service ? service.snowEnabled : true
   readonly property var snow: service ? service.snowSettings : ({ intensity: 0.12, grain: 2, fps: 24, mono: true })
 
   property bool snowPopupOpen: false
@@ -43,7 +43,7 @@ BarWidget {
       bar: root.bar
       text: "󰕰"
       active: root.shown
-      activeColor: Color.accent
+      activeColor: Commons.Color.accent
       tooltipText: (root.shown ? "Hide" : "Show") + " clients sidebar (SUPER + B)"
       onPressed: function(b) {
         if (root.service) root.service.toggleSidebar()
@@ -55,8 +55,8 @@ BarWidget {
       bar: root.bar
       text: "󰜗"
       active: root.snowOn
-      activeColor: Color.accent
-      tooltipText: "Visual snow (SUPER + ]) - right-click for settings"
+      activeColor: Commons.Color.accent
+      tooltipText: "Visual snow (SUPER + ') - right-click for settings"
       onPressed: function(b) {
         if (b === Qt.RightButton) root.snowPopupOpen = !root.snowPopupOpen
         else if (root.service) root.service.toggleSnow()
@@ -82,7 +82,7 @@ BarWidget {
       Toggle {
         width: parent.width
         label: "Visual snow"
-        description: "SUPER + ]"
+        description: "SUPER + '"
         checked: root.snowOn
         foreground: Commons.Color.popups.text
         onClicked: if (root.service) root.service.toggleSnow()

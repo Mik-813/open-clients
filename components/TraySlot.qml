@@ -10,8 +10,9 @@ import qs.Ui
 // "Slot 0" of the sidebar taskbar: the system tray (StatusNotifier items) plus
 // windows parked on the hidden special:tray workspace. Pinned below the slot
 // list with the same gutter, row and tile geometry as the slot rows in
-// OpenClients.qml. Unselected it reads like a one-client row ("N in
-// background"); selected it expands to the icon grid.
+// OpenClients.qml. Apps are always visible as an icon grid (only showing
+// "Tray empty" when nothing is present); the last-selected tile keeps a
+// low-opacity selection border while the tray is not active.
 Item {
   id: root
 
@@ -31,6 +32,7 @@ Item {
   property real minHeight: Style.space(58)
 
   signal selectRequested()
+  signal tileSelected(int index)
   signal restoreClient(string address)
   signal iconCropped(string address, string originalSource, string cachedPath)
 
@@ -45,7 +47,7 @@ Item {
     for (var j = 0; j < hiddenClients.length; j++) out.push({ kind: "window", client: hiddenClients[j] })
     return out
   }
-  readonly property bool showIcons: selected && entries.length > 0
+  readonly property bool showIcons: entries.length > 0
   readonly property real areaWidth: width - sideMargin * 2 - gutterWidth - 1
   readonly property int maxPerRow: Math.max(1, Math.floor(areaWidth / tileSize))
   readonly property int rowCount: Math.ceil(entries.length / maxPerRow)
@@ -74,15 +76,23 @@ Item {
     return "activated"
   }
 
-  // Keyboard highlight: open the app's menu with the first row highlighted.
-  // Menu-less items stay highlighted until activated (SUPER + 0).
+  // Open the app's menu with the first row highlighted; menu-less items
+  // activate directly and parked windows restore into a slot.
   function openMenuForEntry(index) {
     var entry = entries[index]
-    if (!entry || entry.kind === "window") return "ignored"
+    if (!entry) return "empty"
+    if (entry.kind === "window") {
+      restoreClient(String(entry.client.address))
+      return "restored"
+    }
+    var item = entry.item
     var tile = tileRepeater.itemAt(index)
-    if (!entry.item.menu || !tile) return "highlighted"
-    openTrayMenu(entry.item, tile)
-    return "menu"
+    if (item.menu && tile) {
+      openTrayMenu(item, tile)
+      return "menu"
+    }
+    item.activate()
+    return "activated"
   }
 
   // ---- keyboard menu navigation -------------------------------------------
@@ -524,8 +534,13 @@ Item {
     color: Util.alpha(Color.bar.text, 0.10)
   }
 
-  TapHandler { acceptedButtons: Qt.LeftButton; onTapped: root.selectRequested() }
-  HoverHandler { cursorShape: root.selected ? Qt.ArrowCursor : Qt.PointingHandCursor }
+  // Clicking the tray row outside a tile selects the tray slot (and nothing more).
+  MouseArea {
+    anchors.fill: parent
+    acceptedButtons: Qt.LeftButton
+    cursorShape: root.selected ? Qt.ArrowCursor : Qt.PointingHandCursor
+    onClicked: root.selectRequested()
+  }
 
   Text {
     id: gutter
@@ -541,11 +556,11 @@ Item {
     HoverHandler { id: gutterHover }
     PanelToolTip {
       visible: gutterHover.hovered
-      text: "SUPER + 0 select tray\nSUPER + Tab highlight next (opens its menu / previews window)\nSUPER + 0 again activate / restore\nSUPER + ALT + 0 send window to tray"
+      text: "SUPER + 0 select tray slot\nSUPER + [ / ] select tray program\nSUPER + \\ open menu / activate / restore\nSUPER + SHIFT + 0 send focused window to tray"
     }
   }
 
-  // Collapsed: laid out like a client row (icon tile + title).
+  // Empty placeholder: laid out like a client row (icon tile + title).
   Item {
     id: summary
     visible: !root.showIcons
@@ -571,9 +586,9 @@ Item {
       anchors.leftMargin: 4
       anchors.right: parent.right
       anchors.verticalCenter: parent.verticalCenter
-      text: root.entries.length ? root.entries.length + " in background" : "Tray empty"
+      text: "Tray empty"
       color: Color.bar.text
-      opacity: root.entries.length ? 0.75 : 0.45
+      opacity: 0.45
       font.family: Style.font.family
       font.pixelSize: Style.font.body
       elide: Text.ElideRight
@@ -596,7 +611,8 @@ Item {
         required property var modelData
         required property int index
         readonly property bool isWindow: modelData.kind === "window"
-        readonly property bool highlighted: root.selected && root.highlightIndex === index
+        readonly property bool lastSelected: root.highlightIndex === index
+        readonly property bool highlighted: root.selected && lastSelected
         readonly property bool hot: tileMouse.containsMouse || highlighted
         width: root.tileSize
         height: root.tileSize
@@ -606,13 +622,13 @@ Item {
           anchors.margins: Style.space(4)
           radius: Style.cornerRadius
           color: tileMouse.containsMouse ? root.hoverFill : "transparent"
-          border.width: tile.highlighted ? Style.space(2) : 0
-          border.color: Color.accent
+          border.width: (tile.highlighted || tile.lastSelected) ? Style.space(2) : 0
+          border.color: tile.highlighted ? Color.accent : Util.alpha(Color.accent, 0.35)
         }
 
         Item {
           anchors.fill: parent
-          opacity: tile.hot ? 1.0 : 0.55
+          opacity: tile.hot ? 1.0 : (tile.lastSelected ? 0.75 : 0.55)
           Behavior on opacity { enabled: root.animate; NumberAnimation { duration: 120 } }
 
           IconImage {
@@ -660,6 +676,7 @@ Item {
           cursorShape: Qt.PointingHandCursor
           onPressed: function(mouse) {
             if (mouse.button !== Qt.RightButton || tile.isWindow) return
+            root.tileSelected(tile.index)
             root.openTrayMenu(tile.modelData.item, tile, mouse)
             mouse.accepted = true
           }
@@ -669,8 +686,9 @@ Item {
               return
             }
             var item = tile.modelData.item
-            if (mouse.button === Qt.MiddleButton) { item.secondaryActivate(); return }
+            if (mouse.button === Qt.MiddleButton) { root.tileSelected(tile.index); item.secondaryActivate(); return }
             if (mouse.button === Qt.RightButton) return
+            root.tileSelected(tile.index)
             if (item.onlyMenu) { root.openTrayMenu(item, tile, mouse); return }
             item.activate()
           }

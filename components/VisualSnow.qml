@@ -7,7 +7,7 @@ import Quickshell.Wayland
 Scope {
   id: root
 
-  property bool enabled: false
+  property bool enabled: true
   property var settings: ({})
 
   readonly property real intensity: Number(settings.intensity !== undefined ? settings.intensity : 0.12)

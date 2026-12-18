@@ -143,13 +143,14 @@ test("slotIndexForNumber maps 1..9 to slots and 0 to the tray", () => {
   assert.equal(context.slotIndexForNumber(NaN), -1)
 })
 
-test("cyclePosition includes the tray as the last position", () => {
+test("cyclePosition wraps across window slots and leaves the tray cleanly", () => {
   const T = context.TRAY_SLOT
-  assert.equal(context.cyclePosition(8, 1, 9), T)
+  assert.equal(context.cyclePosition(8, 1, 9), 0)
+  assert.equal(context.cyclePosition(0, -1, 9), 8)
   assert.equal(context.cyclePosition(T, 1, 9), 0)
-  assert.equal(context.cyclePosition(0, -1, 9), T)
   assert.equal(context.cyclePosition(T, -1, 9), 8)
   assert.equal(context.cyclePosition(3, 1, 9), 4)
+  assert.equal(context.cyclePosition(0, 1, 0), -1)
 })
 
 test("cycleIndex wraps and starts at the ends", () => {
@@ -172,4 +173,37 @@ test("compactOverflow keeps overflow when all base slots are full", () => {
   const result = context.compactOverflow(slots, 9, context.TRAY_SLOT)
   assert.equal(result.slots.length, 10)
   assert.equal(result.selected, context.TRAY_SLOT)
+})
+
+test("insertAt places a restored client into an empty requested slot", () => {
+  const before = [["0x1"], [], ["0x3"], [], [], [], [], [], []]
+  const result = context.insertAt(before, "0xparked", 4)
+  assert.equal(result.ok, true)
+  assert.equal(result.destination, 4)
+  assertSlots(result.slots, [["0x1"], [], ["0x3"], [], ["0xparked"], [], [], [], []])
+  assertSlots(before, [["0x1"], [], ["0x3"], [], [], [], [], [], []])
+})
+
+test("insertAt shifts an occupied slot's occupant into the nearest empty slot", () => {
+  const before = [["0x1"], [], ["0x3"], [], [], [], [], [], []]
+  const result = context.insertAt(before, "0xparked", 2)
+  assert.equal(result.ok, true)
+  assert.equal(result.destination, 2)
+  assertSlots(result.slots, [["0x1"], ["0x3"], ["0xparked"], [], [], [], [], [], []])
+})
+
+test("insertAt appends an overflow slot when all nine slots are occupied", () => {
+  const before = [["1"], ["2"], ["3"], ["4"], ["5"], ["6"], ["7"], ["8"], ["9"]]
+  const result = context.insertAt(before, "parked", 3)
+  assert.equal(result.ok, true)
+  assert.equal(result.destination, 3)
+  assertSlots(result.slots, [["1"], ["2"], ["3"], ["parked"], ["5"], ["6"], ["7"], ["8"], ["9"], ["4"]])
+})
+
+test("insertAt deduplicates existing occurrences and rejects invalid slot indices", () => {
+  const dup = context.insertAt([["0xAA"], [], []], "0xaa", 2)
+  assert.equal(dup.ok, true)
+  assertSlots(dup.slots, [[], [], ["0xaa"]])
+  assert.equal(context.insertAt([[]], "0x1", -1).ok, false)
+  assert.equal(context.insertAt([[]], "0x1", context.TRAY_SLOT).ok, false)
 })

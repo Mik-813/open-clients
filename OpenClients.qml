@@ -11,6 +11,7 @@ import "lib/SlotMoves.js" as SlotMoves
 import "lib/ClientIcons.js" as ClientIcons
 import "lib/FocusHistory.js" as FocusHistory
 import "lib/PlayerSource.js" as PlayerSource
+import "lib/SnowState.js" as SnowState
 import "components" as Components
 
 Item {
@@ -37,10 +38,19 @@ Item {
   property string lastSnapshot: ""
   // Windows parked on the hidden special:tray workspace (shown in the tray row).
   property var trayClients: []
-  // Keyboard cursor over tray entries (tray items first, then parked windows).
-  property int trayHighlight: 0
+  // Keyboard cursor over tray entries (tray items first, then parked windows);
+  // -1 until a tray program has been selected.
+  property int trayHighlight: -1
   readonly property string trayWorkspaceName: "special:tray"
   readonly property int traySlot: SlotMoves.TRAY_SLOT
+  readonly property int trayItemTotal: {
+    var values = SystemTray.items.values || []
+    var n = 0
+    for (var i = 0; i < values.length; i++)
+      if (values[i].status !== Status.Passive) n++
+    return n
+  }
+  onTrayItemTotalChanged: clampTrayHighlight()
   signal trayActivateRequested(int ws, int index)
   // Hyprland submap (defined in bindings.lua) active while a tray menu is open.
   readonly property string trayMenuSubmap: "tray-menu"
@@ -83,36 +93,23 @@ Item {
   // ---- Visual snow -------------------------------------------------------
 
   readonly property string snowStateDir: Quickshell.env("HOME") + "/.cache/omarchy/open-clients"
-  readonly property var snowDefaults: ({ intensity: 0.12, grain: 2, fps: 24, mono: true })
-  readonly property var snowLimits: ({ intensity: [0.02, 0.5], grain: [1, 6], fps: [5, 60] })
-  property bool snowEnabled: false
+  property bool snowEnabled: true
   property var snowSettings: ({ intensity: 0.12, grain: 2, fps: 24, mono: true })
   property bool snowLoaded: false
 
   function normalizeSnowValue(key, value) {
-    if (key === "mono") {
-      if (typeof value === "string") return !(value === "false" || value === "0" || value === "color" || value === "colour")
-      return !!value
-    }
-    var limits = snowLimits[key]
-    if (!limits) return undefined
-    var n = Number(value)
-    if (isNaN(n)) return undefined
-    n = Math.max(limits[0], Math.min(limits[1], n))
-    return key === "intensity" ? Math.round(n * 1000) / 1000 : Math.round(n)
+    return SnowState.normalizeValue(key, value)
   }
 
   function toggleSnow() {
     snowEnabled = !snowEnabled
-    saveSnow()
     return snowEnabled ? "on" : "off"
   }
 
   function setSnowSetting(key, value) {
     key = String(key || "").trim()
     if (key === "enabled") {
-      snowEnabled = normalizeSnowValue("mono", value)
-      saveSnow()
+      snowEnabled = SnowState.normalizeBool(value)
       return "enabled=" + snowEnabled
     }
     var normalized = normalizeSnowValue(key, value)
@@ -126,23 +123,15 @@ Item {
   }
 
   function loadSnow(raw) {
-    var parsed
-    try { parsed = JSON.parse(String(raw || "{}")) } catch (e) { parsed = ({}) }
-    var next = ({})
-    for (var k in snowDefaults) {
-      var v = parsed && parsed[k] !== undefined ? normalizeSnowValue(k, parsed[k]) : undefined
-      next[k] = v === undefined ? snowDefaults[k] : v
-    }
-    snowSettings = next
-    snowEnabled = parsed && parsed.enabled !== undefined ? !!parsed.enabled : true
+    var state = SnowState.parseState(raw)
+    snowSettings = state.settings
+    snowEnabled = state.enabled
     snowLoaded = true
   }
 
   function saveSnow() {
     if (!snowLoaded) return
-    var data = ({ enabled: snowEnabled })
-    for (var k in snowSettings) data[k] = snowSettings[k]
-    snowSaveDebounce.pending = JSON.stringify(data, null, 2) + "\n"
+    snowSaveDebounce.pending = SnowState.serializeSettings(snowSettings)
     snowSaveDebounce.restart()
   }
 
@@ -173,15 +162,19 @@ Item {
 
   // ---- Tray state ---------------------------------------------------------
 
-  function trayItemCount() {
-    var values = SystemTray.items.values || []
-    var n = 0
-    for (var i = 0; i < values.length; i++)
-      if (values[i].status !== Status.Passive) n++
-    return n
-  }
+  function trayItemCount() { return trayItemTotal }
 
   function trayEntryCount() { return trayItemCount() + trayClients.length }
+
+  function clampTrayHighlight() {
+    var count = trayEntryCount()
+    if (!count) {
+      trayHighlight = -1
+      hideTrayPreview(true)
+      return
+    }
+    if (trayHighlight >= count) trayHighlight = count - 1
+  }
 
   function isTrayClient(client) {
     return !!client && String(client.workspace && client.workspace.name) === trayWorkspaceName
@@ -194,44 +187,111 @@ Item {
     return null
   }
 
-  // SUPER + 0: select the tray; pressing it again activates the highlighted entry.
-  function selectTray(ws, activate) {
-    if (selectedFor(ws) === traySlot) {
-      if (activate === false) return "ok"
-      return activateTraySelection(ws)
+  // Suppresses a single focus-return activewindowv2 echo (when closing a tray
+  // menu via SUPER+[ / ] or hiding a parked-window preview while staying in
+  // the tray) so Hyprland doesn't overwrite traySlot selection.
+  property int trayFocusGuardWs: 0
+  property string trayFocusGuardAddress: ""
+  property double trayFocusGuardUntil: 0
+
+  function guardTrayFocus(ws, address, ttlMs) {
+    trayFocusGuardWs = Number(ws)
+    trayFocusGuardAddress = normalizeAddress(address)
+    trayFocusGuardUntil = Date.now() + (ttlMs || 400)
+  }
+
+  function consumeTrayFocusGuard(ws, address) {
+    if (!trayFocusGuardUntil) return false
+    if (Date.now() > trayFocusGuardUntil) {
+      trayFocusGuardWs = 0
+      trayFocusGuardAddress = ""
+      trayFocusGuardUntil = 0
+      return false
+    }
+    if (Number(ws) !== trayFocusGuardWs) return false
+    if (trayFocusGuardAddress && normalizeAddress(address) !== trayFocusGuardAddress) return false
+    trayFocusGuardWs = 0
+    trayFocusGuardAddress = ""
+    trayFocusGuardUntil = 0
+    return true
+  }
+
+  // SUPER + 0 / clicking the tray row: select the tray slot without opening
+  // any tray menu. If a parked window is already the highlighted tray entry,
+  // preview it so it stays consistent with being selected.
+  function selectTray(ws) {
+    var active = activeClientFor(ws)
+    if (activeTrayMenu) {
+      guardTrayFocus(ws, active ? active.address : "", 400)
+      activeTrayMenu.close()
+    } else if (active) {
+      // Also guard against focus-return echoes when a sidebar press closed a
+      // tray menu immediately before this click ran.
+      guardTrayFocus(ws, active.address, 300)
     }
     setSelectedFor(ws, traySlot)
-    trayHighlight = 0
-    applyTrayHighlight(ws)
+    var items = trayItemCount()
+    if (trayHighlight >= items && trayHighlight < trayEntryCount()) {
+      showTrayPreview(ws, trayClients[trayHighlight - items].address)
+    }
     return "tray"
+  }
+
+  // SUPER + [ / ]: step the highlighted tray program without auto-opening its
+  // menu. Parked windows still preview on the workspace while selected.
+  function stepTray(ws, direction) {
+    var count = trayEntryCount()
+    if (!count) return "empty"
+    if (activeTrayMenu) {
+      var active = activeClientFor(ws)
+      guardTrayFocus(ws, active ? active.address : "", 400)
+      activeTrayMenu.close()
+    }
+    var index = SlotMoves.cycleIndex(trayHighlight, direction, count)
+    trayHighlight = index
+    setSelectedFor(ws, traySlot)
+    var items = trayItemCount()
+    if (index >= items) {
+      showTrayPreview(ws, trayClients[index - items].address)
+      return "tray " + index
+    }
+    hideTrayPreview(true, true)
+    return "tray " + index
+  }
+
+  // SUPER + \: open the selected tray program's menu (or toggle it closed),
+  // activate menu-less tray apps directly, or restore a parked window.
+  function openTrayMenu(ws) {
+    if (activeTrayMenu) {
+      activeTrayMenu.close()
+      return "closed"
+    }
+    var count = trayEntryCount()
+    if (!count) return "empty"
+    var index = trayHighlight
+    if (index < 0 || index >= count) {
+      if (selectedFor(ws) !== traySlot) return "no selection"
+      index = 0
+      trayHighlight = 0
+    }
+    var items = trayItemCount()
+    if (index >= items) return restoreFromTray(trayClients[index - items].address)
+    hideTrayPreview(true, true)
+    trayMenuRequested(ws, index)
+    if (activeTrayMenu) setSelectedFor(ws, traySlot)
+    return activeTrayMenu ? "menu" : "activated"
   }
 
   function activateTraySelection(ws) {
     var count = trayEntryCount()
     if (!count) return "empty"
-    var index = Math.max(0, Math.min(count - 1, trayHighlight))
+    var index = trayHighlight
+    if (index < 0 || index >= count) return "no selection"
     var items = trayItemCount()
     if (index >= items) return restoreFromTray(trayClients[index - items].address)
     if (activeTrayMenu) activeTrayMenu.close()
     trayActivateRequested(ws, index)
     return "activated"
-  }
-
-  // Highlighting a tray entry acts on it: an app's menu opens, a parked
-  // window is previewed on the workspace until the highlight leaves it.
-  function applyTrayHighlight(ws) {
-    if (activeTrayMenu) activeTrayMenu.close()
-    var count = trayEntryCount()
-    if (!count) {
-      hideTrayPreview(true)
-      return "empty"
-    }
-    var index = Math.max(0, Math.min(count - 1, trayHighlight))
-    var items = trayItemCount()
-    if (index >= items) return showTrayPreview(ws, trayClients[index - items].address)
-    hideTrayPreview(true)
-    trayMenuRequested(ws, index)
-    return activeTrayMenu ? "menu" : "highlighted"
   }
 
   // ---- parked-window preview ------------------------------------------------
@@ -268,7 +328,7 @@ Item {
 
   // Sends the previewed window back to the tray. `restore` brings back the
   // window that was visible before the preview (when nothing else takes over).
-  function hideTrayPreview(restore) {
+  function hideTrayPreview(restore, keepTraySelected) {
     if (!trayPreviewAddress) return
     var target = trayPreviewAddress
     var ws = trayPreviewWs
@@ -278,7 +338,10 @@ Item {
     var commands = [trayCommand(target)]
     if (restore) {
       commands.push("function() require('splitstack').set_visible(" + ws + ", '" + (returnTo || "none") + "') end")
-      if (returnTo && clientForAddress(returnTo)) commands.push("hl.dsp.focus({ window = 'address:" + returnTo + "' })")
+      if (returnTo && clientForAddress(returnTo)) {
+        if (keepTraySelected) guardTrayFocus(ws, returnTo, 500)
+        commands.push("hl.dsp.focus({ window = 'address:" + returnTo + "' })")
+      }
     }
     var script = commands.map(function(_, i) { return "hyprctl dispatch \"$" + (i + 1) + "\" >/dev/null" }).join(" && ")
     Quickshell.execDetached(["sh", "-c", script, "sh"].concat(commands))
@@ -361,7 +424,20 @@ Item {
     return "ok"
   }
 
+  function selectedParkedClient(ws) {
+    if (trayPreviewAddress && trayPreviewWs === ws) {
+      var previewed = trayClientForAddress(trayPreviewAddress)
+      if (previewed) return previewed
+    }
+    if (selectedFor(ws) === traySlot) {
+      var offset = trayHighlight - trayItemCount()
+      if (offset >= 0 && offset < trayClients.length) return trayClients[offset]
+    }
+    return null
+  }
+
   function sendActiveToTray(ws) {
+    if (selectedParkedClient(ws)) return "already in tray"
     var active = activeClientFor(ws)
     if (active) return sendToTray(active) ? "ok" : "client unavailable"
     Quickshell.execDetached(["hyprctl", "dispatch",
@@ -370,28 +446,36 @@ Item {
   }
 
   // Bring a parked window back to the active workspace, into a slot, focused.
-  function restoreFromTray(address) {
+  // When `requestedSlot` (>= 0) is given, place it in that exact slot (moving
+  // any current occupant to the nearest empty slot).
+  function restoreFromTray(address, requestedSlot) {
     var parked = trayClientForAddress(address)
     if (!parked) return "not in tray"
     var target = normalizeAddress(parked.address)
     var ws = activeWorkspace()
+    var client = Object.assign({}, parked)
+    client.workspace = { id: ws }
+    var slots = copySlots(slotsFor(ws))
+    var destination
+    if (requestedSlot !== undefined && requestedSlot >= 0) {
+      var inserted = SlotMoves.insertAt(slots, client.address, requestedSlot)
+      if (!inserted.ok) return inserted.error
+      slots = inserted.slots
+      destination = inserted.destination
+    } else {
+      destination = slotForNewClient(ws, slots)
+      slots[destination].push(client.address)
+    }
     // A previewed window is already here; keep it instead of sending it back.
     if (isTrayPreview(target)) {
       trayPreviewAddress = ""
       trayPreviewReturn = ""
     }
     trayClients = trayClients.filter(function(entry) { return normalizeAddress(entry.address) !== target })
-    var client = Object.assign({}, parked)
-    client.workspace = { id: ws }
-    var slots = copySlots(slotsFor(ws))
-    if (selectedFor(ws) === traySlot) setSelectedFor(ws, 0)
-    var destination = slotForNewClient(ws, slots)
-    slots[destination].push(client.address)
     clients = clients.concat([client])
     setSlotsFor(ws, slots)
     setSelectedFor(ws, destination)
-    var count = trayEntryCount()
-    if (trayHighlight >= count) trayHighlight = Math.max(0, count - 1)
+    clampTrayHighlight()
     setActiveFor(ws, target)
     recordFocus(ws, target)
     queuePendingFocus(target)
@@ -657,7 +741,7 @@ Item {
   // ---- selection ----------------------------------------------------------
 
   function selectSlot(ws, index) {
-    if (index === traySlot) return selectTray(ws, true)
+    if (index === traySlot) return selectTray(ws)
     if (index < 0) return "invalid slot"
     setSelectedFor(ws, index)
     var rows = rowsForSlot(ws, index)
@@ -668,10 +752,8 @@ Item {
     return focusClient(rows[0]) ? "ok" : "client unavailable"
   }
 
-  // The tray row is the last position of the cycle.
   function cycleSlot(ws, direction) {
     var next = SlotMoves.cyclePosition(selectedFor(ws), direction, slotCountFor(ws))
-    if (next === traySlot) return selectTray(ws, false)
     return selectSlot(ws, next)
   }
 
@@ -681,13 +763,6 @@ Item {
   }
 
   function taskbarCycle(ws, direction) {
-    if (selectedFor(ws) === traySlot) {
-      var index = SlotMoves.cycleIndex(trayHighlight, direction, trayEntryCount())
-      if (index < 0) return "empty"
-      trayHighlight = index
-      applyTrayHighlight(ws)
-      return "tray " + index
-    }
     var pinnedSlot = slotForAddress(ws, pinnedAddressFor(ws))
     var next = SlotMoves.cycleOccupied(slotsFor(ws), selectedFor(ws), direction, pinnedSlot)
     if (next < 0) return "empty"
@@ -843,6 +918,24 @@ Item {
 
   function closeActiveClient() {
     var ws = activeWorkspace()
+    if (trayPreviewAddress && trayPreviewWs === ws) {
+      var target = trayPreviewAddress
+      var returnTo = trayPreviewReturn
+      trayPreviewAddress = ""
+      trayPreviewReturn = ""
+      trayClients = trayClients.filter(function(entry) { return normalizeAddress(entry.address) !== target })
+      var nextClosing = Object.assign({}, closingAddresses)
+      nextClosing[target] = true
+      closingAddresses = nextClosing
+      lastSnapshot = ""
+      clampTrayHighlight()
+      Quickshell.execDetached(SlotMoves.closeWindowCommand(target))
+      if (returnTo && clientForAddress(returnTo)) {
+        dispatchVisible(ws, returnTo)
+        dispatchFocus(returnTo)
+      }
+      return "ok"
+    }
     var active = activeClientFor(ws)
     if (active) { closeClient(active); return "ok" }
     Quickshell.execDetached(["hyprctl", "dispatch", "hl.dsp.window.close()"])
@@ -863,6 +956,7 @@ Item {
   }
 
   function moveActiveBy(ws, direction) {
+    if (selectedFor(ws) === traySlot || selectedParkedClient(ws)) return "tray selected"
     var active = activeClientFor(ws)
     if (!active) return "no active client on this workspace"
     var source = slotForAddress(ws, String(active.address))
@@ -874,6 +968,9 @@ Item {
 
   function moveActiveToSlot(ws, requested) {
     if (requested === traySlot) return sendActiveToTray(ws)
+    var parked = selectedParkedClient(ws)
+    if (parked) return restoreFromTray(parked.address, requested)
+    if (selectedFor(ws) === traySlot) return "tray selected"
     return moveClientToSlot(ws, activeClientFor(ws), requested, true, true)
   }
 
@@ -946,6 +1043,7 @@ Item {
     })
     clients = visible
     trayClients = parked
+    clampTrayHighlight()
 
     for (var ws in pinnedByWorkspace)
       if (!liveAddresses[normalizeAddress(pinnedByWorkspace[ws])]) clearPinned(ws)
@@ -992,12 +1090,14 @@ Item {
   IpcHandler {
     target: "mik.open-clients"
     function focusSlot(value: string): string { return root.selectSlot(root.activeWorkspace(), root.slotIndex(Number(value))) }
-    function selectTray(): string { return root.selectTray(root.activeWorkspace(), false) }
+    function trayPrev(): string { return root.stepTray(root.activeWorkspace(), -1) }
+    function trayNext(): string { return root.stepTray(root.activeWorkspace(), 1) }
+    function openTrayMenu(): string { return root.openTrayMenu(root.activeWorkspace()) }
     function activateTraySelection(): string { return root.activateTraySelection(root.activeWorkspace()) }
     function sendSelectedToTray(): string { return root.sendSelectedToTray(root.activeWorkspace()) }
     function sendActiveToTray(): string { return root.sendActiveToTray(root.activeWorkspace()) }
     function restoreFromTray(value: string): string { return root.restoreFromTray(value) }
-    function trayState(): string { return JSON.stringify({ selected: root.selectedFor(root.activeWorkspace()) === root.traySlot, highlight: root.trayHighlight, items: root.trayItemCount(), parked: root.trayClients.map(function(c) { return c.address }), menu: root.activeTrayMenu ? root.activeTrayMenu.menuState() : null }) }
+    function trayState(): string { return JSON.stringify({ selected: root.selectedFor(root.activeWorkspace()) === root.traySlot, highlight: root.trayHighlight, items: root.trayItemCount(), parked: root.trayClients.map(function(c) { return c.address }), preview: root.trayPreviewAddress || null, menu: root.activeTrayMenu ? root.activeTrayMenu.menuState() : null }) }
     function cycleSlot(value: string): string { return root.cycleSlot(root.activeWorkspace(), Number(value)) }
     function taskbarNext(): string { return root.taskbarCycle(root.activeWorkspace(), 1) }
     function taskbarPrev(): string { return root.taskbarCycle(root.activeWorkspace(), -1) }
@@ -1056,7 +1156,7 @@ Item {
         var address = String(root.eventParts(event, 1)[0] || "").trim()
         var client = root.clientForAddress(address)
         // Echoes of taskbar-initiated focus were already applied optimistically.
-        if (address && !root.consumePendingFocus(address) && client) {
+        if (address && client && !root.consumeTrayFocusGuard(client.workspace.id, address) && !root.consumePendingFocus(address)) {
           var ws = Number(client.workspace.id)
           root.setActiveFor(ws, address)
           root.recordFocus(ws, address)
@@ -1384,9 +1484,9 @@ Item {
           }
         }
 
-        // Wheel cycles the selected slot (tray included); the list follows via revealSlot.
+        // Wheel cycles the selected window slot; the list follows via revealSlot.
         MouseArea {
-          anchors { left: slotsFlick.left; right: slotsFlick.right; top: slotsFlick.top; bottom: traySlot.bottom }
+          anchors { left: slotsFlick.left; right: slotsFlick.right; top: slotsFlick.top; bottom: slotsFlick.bottom }
           acceptedButtons: Qt.NoButton
           property real pending: 0
           onWheel: function(wheel) {
@@ -1413,7 +1513,8 @@ Item {
           divider: slotsFlick.contentHeight > slotsFlick.height
           highlightIndex: root.trayHighlight
           hiddenClients: root.trayClients
-          onSelectRequested: root.selectTray(panel.panelWs, false)
+          onSelectRequested: root.selectTray(panel.panelWs)
+          onTileSelected: function(index) { root.trayHighlight = index }
           onRestoreClient: function(address) { root.restoreFromTray(address) }
           onIconCropped: function(address, originalSource, cachedPath) { root.setCroppedIcon(address, originalSource, cachedPath) }
           Connections {

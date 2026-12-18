@@ -1,0 +1,12 @@
+name: mik-open-clients-test
+
+services:
+  test:
+    build: .
+    image: mik-open-clients-test
+    network_mode: none
+    user: "${TOOL_UID:-1000}:${TOOL_GID:-1000}"
+    environment:
+      HOME: /tmp
+    volumes:
+      - ../..:/work/repo
