@@ -134,7 +134,7 @@ Item {
       next[k] = v === undefined ? snowDefaults[k] : v
     }
     snowSettings = next
-    snowEnabled = !!(parsed && parsed.enabled)
+    snowEnabled = parsed && parsed.enabled !== undefined ? !!parsed.enabled : true
     snowLoaded = true
   }
 

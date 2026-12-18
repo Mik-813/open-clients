@@ -164,7 +164,9 @@ open menu's depth/highlight), `trayClickOff <address>`,
 A click-through fullscreen noise layer on every monitor. Toggle with the bar
 button, `SUPER + ]` (bound in `~/.config/hypr/bindings.lua`) or IPC; right-click
 the button for intensity / grain / speed / mono settings. State lives in
-`~/.cache/omarchy/open-clients/snow.json`.
+`~/.cache/omarchy/open-clients/snow.json`. Visual snow starts enabled by default
+when no enabled state has been saved; an explicit off setting remains off at
+startup.
 
 ```sh
 omarchy-shell mik.open-clients toggleSnow
