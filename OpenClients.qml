@@ -160,6 +160,289 @@ Item {
     onLoadFailed: root.loadSnow("{}")
   }
 
+  // ---- Persistent .desktop icon registry ----------------------------------
+
+  readonly property string desktopIconsDir: (Quickshell.env("XDG_STATE_HOME") || (Quickshell.env("HOME") + "/.local/state")) + "/omarchy/open-clients"
+  readonly property string desktopIconsScript: Quickshell.env("HOME") + "/.config/omarchy/plugins/mik.open-clients/scripts/desktop-icons.py"
+  property bool desktopIconsLoaded: false
+  property bool desktopIconsSaveQueued: false
+  // Maps normalized window address -> provisional launch record matched at openwindow.
+  property var pendingDesktopByAddress: ({})
+  // Tracks already-seen window addresses and probed PIDs across hyprctl refreshes.
+  property var knownAddresses: ({})
+  property var probedPids: ({})
+  property var queuedProbePids: []
+  property var queuedDesktopRefs: []
+  property var queuedIconLookups: []
+  property var activeIconLookup: null
+
+  function loadDesktopIconsFile(raw) {
+    var count = ClientIcons.loadDesktopIcons(raw)
+    desktopIconsLoaded = true
+    if (count > 0) refreshAllClientIcons()
+    if (desktopIconsSaveQueued) {
+      desktopIconsSaveQueued = false
+      saveDesktopIcons()
+    }
+  }
+
+  function saveDesktopIcons() {
+    if (!desktopIconsLoaded) {
+      desktopIconsSaveQueued = true
+      return
+    }
+    desktopIconsSaveDebounce.pending = ClientIcons.exportDesktopIcons()
+    desktopIconsSaveDebounce.restart()
+  }
+
+  Timer {
+    id: desktopIconsSaveDebounce
+    property string pending: ""
+    interval: 150
+    repeat: false
+    onTriggered: {
+      if (!desktopIconsMkdir.running) desktopIconsMkdir.running = true
+      else desktopIconsFile.setText(pending)
+    }
+  }
+
+  Process {
+    id: desktopIconsMkdir
+    command: ["mkdir", "-p", root.desktopIconsDir]
+    onExited: function(exitCode) {
+      if (exitCode === 0 && desktopIconsSaveDebounce.pending)
+        desktopIconsFile.setText(desktopIconsSaveDebounce.pending)
+    }
+  }
+
+  FileView {
+    id: desktopIconsFile
+    path: root.desktopIconsDir + "/desktop-icons.json"
+    printErrors: false
+    atomicWrites: true
+    onLoaded: root.loadDesktopIconsFile(text())
+    onLoadFailed: root.loadDesktopIconsFile("{}")
+  }
+
+  function refreshAllClientIcons() {
+    var entries = DesktopEntries.applications.values || []
+    function updateList(list) {
+      var changed = false
+      var next = list.map(function(client) {
+        var resolved = ClientIcons.sourceFor(client, entries, Quickshell.iconPath)
+        if (String(client.icon || "") === String(resolved)) return client
+        changed = true
+        var copy = ({})
+        for (var k in client) copy[k] = client[k]
+        copy.icon = resolved
+        return copy
+      })
+      return changed ? next : null
+    }
+    var nextClients = updateList(clients)
+    if (nextClients) clients = nextClients
+    var nextTray = updateList(trayClients)
+    if (nextTray) trayClients = nextTray
+  }
+
+  function bindDesktopIcon(client, launch) {
+    if (!client || !launch) return false
+    var icon = String(launch.icon || launch.iconFile || "").trim()
+    if (!icon) return false
+    if (!ClientIcons.persistentKey(client)) return false
+    var changed = ClientIcons.setDesktopIcon(client, icon, launch)
+    if (changed) saveDesktopIcons()
+    return changed
+  }
+
+  function applyDesktopLaunch(launch) {
+    if (!launch || (!launch.icon && !launch.iconFile)) return false
+    ClientIcons.recordPendingLaunch(launch, Date.now())
+    // Immediately bind and overwrite icons for any already-open matching window
+    // (handles single-instance handoff apps and already-running clients).
+    var anyChanged = false
+    var all = clients.concat(trayClients)
+    for (var i = 0; i < all.length; i++) {
+      if (ClientIcons.findExactLaunchMatch(all[i], launch)) {
+        if (bindDesktopIcon(all[i], launch)) anyChanged = true
+      }
+    }
+    if (anyChanged) refreshAllClientIcons()
+    return true
+  }
+
+  function handleDesktopWatchLine(line) {
+    var trimmed = String(line || "").trim()
+    if (!trimmed) return
+    var parsed
+    try { parsed = JSON.parse(trimmed) } catch (e) { return }
+    applyDesktopLaunch(parsed)
+  }
+
+  Process {
+    id: desktopLaunchWatcher
+    command: ["python3", root.desktopIconsScript, "watch"]
+    stdout: SplitParser {
+      onRead: function(line) { root.handleDesktopWatchLine(line) }
+    }
+    onExited: {
+      if (!desktopWatchRestartTimer.running) desktopWatchRestartTimer.restart()
+    }
+  }
+
+  Timer {
+    id: desktopWatchRestartTimer
+    interval: 5000
+    repeat: false
+    onTriggered: if (!desktopLaunchWatcher.running) desktopLaunchWatcher.running = true
+  }
+
+  function queuePidProbe(pids) {
+    if (!pids || !pids.length) return
+    var next = queuedProbePids.slice()
+    for (var i = 0; i < pids.length; i++) {
+      var p = String(pids[i])
+      if (p && next.indexOf(p) < 0) next.push(p)
+    }
+    queuedProbePids = next
+    if (!pidProbeProcess.running) flushPidProbeQueue()
+  }
+
+  function flushPidProbeQueue() {
+    if (pidProbeProcess.running || !queuedProbePids.length) return
+    var batch = queuedProbePids.slice(0, 24)
+    queuedProbePids = queuedProbePids.slice(batch.length)
+    pidProbeProcess.command = ["python3", root.desktopIconsScript, "probe-pids"].concat(batch)
+    pidProbeProcess.running = true
+  }
+
+  function handlePidProbeResult(raw) {
+    var parsed
+    try { parsed = JSON.parse(String(raw || "{}")) } catch (e) { return }
+    var anyChanged = false
+    var all = clients.concat(trayClients)
+    for (var i = 0; i < all.length; i++) {
+      var client = all[i]
+      var pidStr = String(client.pid || "")
+      if (!pidStr || !Object.prototype.hasOwnProperty.call(parsed, pidStr)) continue
+      var probe = parsed[pidStr]
+      if (!ClientIcons.shouldAcceptPidAttribution(client, probe)) continue
+      if (bindDesktopIcon(client, probe)) anyChanged = true
+    }
+    if (anyChanged) refreshAllClientIcons()
+  }
+
+  Process {
+    id: pidProbeProcess
+    command: []
+    stdout: StdioCollector { id: pidProbeOut; waitForEnd: true }
+    onExited: function(exitCode) {
+      if (exitCode === 0) root.handlePidProbeResult(pidProbeOut.text)
+      if (root.queuedProbePids.length) root.flushPidProbeQueue()
+    }
+  }
+
+  function registerDesktopLaunchRef(desktopRef) {
+    var ref = String(desktopRef || "").trim()
+    if (!ref) return "error: desktop entry required"
+    queuedDesktopRefs = queuedDesktopRefs.concat([ref])
+    if (!desktopResolveProcess.running) flushDesktopResolveQueue()
+    return "ok"
+  }
+
+  function flushDesktopResolveQueue() {
+    if (desktopResolveProcess.running || !queuedDesktopRefs.length) return
+    var nextRef = queuedDesktopRefs[0]
+    queuedDesktopRefs = queuedDesktopRefs.slice(1)
+    desktopResolveProcess.command = ["python3", root.desktopIconsScript, "resolve-desktop", nextRef]
+    desktopResolveProcess.running = true
+  }
+
+  Process {
+    id: desktopResolveProcess
+    command: []
+    stdout: StdioCollector { id: desktopResolveOut; waitForEnd: true }
+    onExited: function(exitCode) {
+      if (exitCode === 0) root.handleDesktopWatchLine(desktopResolveOut.text)
+      if (root.queuedDesktopRefs.length) root.flushDesktopResolveQueue()
+    }
+  }
+
+  function queueIconFileLookup(pkey, iconName) {
+    if (!pkey || !iconName) return
+    queuedIconLookups = queuedIconLookups.concat([{ key: pkey, icon: iconName }])
+    if (!iconResolveProcess.running) flushIconResolveQueue()
+  }
+
+  function flushIconResolveQueue() {
+    if (iconResolveProcess.running || !queuedIconLookups.length) return
+    var next = queuedIconLookups[0]
+    queuedIconLookups = queuedIconLookups.slice(1)
+    activeIconLookup = next
+    iconResolveProcess.command = ["python3", root.desktopIconsScript, "resolve-icon", next.icon]
+    iconResolveProcess.running = true
+  }
+
+  function handleIconResolveResult(raw) {
+    var lookup = activeIconLookup
+    activeIconLookup = null
+    if (!lookup) return
+    var parsed
+    try { parsed = JSON.parse(String(raw || "{}")) } catch (e) { return }
+    var resolved = String(parsed.iconFile || "").trim()
+    if (!resolved) return
+    var current = ClientIcons.getDesktopIcon(lookup.key)
+    if (!current || current.desktopId !== "ipc" || current.icon !== lookup.icon) return
+    if (ClientIcons.setDesktopIcon(lookup.key, lookup.icon, {
+      desktopId: "ipc",
+      iconFile: resolved,
+      updatedAt: current.updatedAt
+    })) {
+      saveDesktopIcons()
+      refreshAllClientIcons()
+    }
+  }
+
+  Process {
+    id: iconResolveProcess
+    command: []
+    stdout: StdioCollector { id: iconResolveOut; waitForEnd: true }
+    onExited: function(exitCode) {
+      if (exitCode === 0) root.handleIconResolveResult(iconResolveOut.text)
+      else root.activeIconLookup = null
+      if (root.queuedIconLookups.length) root.flushIconResolveQueue()
+    }
+  }
+
+  function setDesktopIconForPair(clientClass, initialClass, icon) {
+    var pkey = ClientIcons.makeKey(clientClass, initialClass)
+    if (!pkey) return "error: class or initialClass required"
+    var iconStr = String(icon || "").trim()
+    if (!iconStr) return "error: icon required"
+    var changed = ClientIcons.setDesktopIcon(pkey, iconStr, { desktopId: "ipc", updatedAt: Date.now() })
+    if (changed) saveDesktopIcons()
+    refreshAllClientIcons()
+    if (iconStr.charAt(0) !== "/" && iconStr.indexOf("file://") !== 0 && iconStr.indexOf("image://") !== 0) {
+      queueIconFileLookup(pkey, iconStr)
+    }
+    return "ok"
+  }
+
+  function clearDesktopIconForPair(clientClass, initialClass) {
+    var pkey = ClientIcons.makeKey(clientClass, initialClass)
+    if (!pkey) return "error: class or initialClass required"
+    var removed = ClientIcons.clearDesktopIcon(pkey)
+    if (removed) {
+      saveDesktopIcons()
+      refreshAllClientIcons()
+    }
+    return removed ? "ok" : "not found"
+  }
+
+  function handleIconFailed(address, failedSource) {
+    if (ClientIcons.markBrokenFile(failedSource)) refreshAllClientIcons()
+  }
+
   // ---- Tray state ---------------------------------------------------------
 
   function trayItemCount() { return trayItemTotal }
@@ -867,9 +1150,19 @@ Item {
       title: String(parts[3] || ""),
       initialTitle: String(parts[3] || ""),
       mapped: true,
-      hidden: false
+      hidden: false,
+      provisional: true
     }
-    client.icon = ClientIcons.sourceFor(client, DesktopEntries.applications.values || [], Quickshell.iconPath)
+    var matchedLaunch = ClientIcons.matchPendingLaunch(client, Date.now(), false)
+    if (matchedLaunch) {
+      var nextPending = Object.assign({}, pendingDesktopByAddress)
+      nextPending[normalizeAddress(address)] = matchedLaunch
+      pendingDesktopByAddress = nextPending
+      var optimisticIcon = ClientIcons.resolveDesktopEntry(matchedLaunch, Quickshell.iconPath)
+      client.icon = optimisticIcon || ClientIcons.sourceFor(client, DesktopEntries.applications.values || [], Quickshell.iconPath)
+    } else {
+      client.icon = ClientIcons.sourceFor(client, DesktopEntries.applications.values || [], Quickshell.iconPath)
+    }
     var slots = copySlots(slotsFor(ws))
     var destination = slotForNewClient(ws, slots)
     slots[destination].push(address)
@@ -1038,9 +1331,52 @@ Item {
     if (signature === lastSnapshot) return
     lastSnapshot = signature
 
+    var nextPendingByAddr = ({})
+    var nextKnown = ({})
+    var livePids = ({})
+    var newPidsToProbe = []
+    var nowMs = Date.now()
+
     live.forEach(function(client) {
+      var normAddr = normalizeAddress(client.address)
+      nextKnown[normAddr] = true
+      var pidNum = Number(client.pid || 0)
+      if (pidNum > 0) {
+        var pidStr = String(pidNum)
+        livePids[pidStr] = true
+        if (!probedPids[pidStr]) {
+          probedPids[pidStr] = true
+          newPidsToProbe.push(pidStr)
+        }
+      }
+
+      var pendingLaunch = pendingDesktopByAddress[normAddr]
+      if (pendingLaunch) {
+        // Consume the pending launch and persist under the real (class, initialClass).
+        ClientIcons.matchPendingLaunch(client, nowMs, true)
+        bindDesktopIcon(client, pendingLaunch)
+      } else if (!knownAddresses[normAddr]) {
+        var matched = ClientIcons.matchPendingLaunch(client, nowMs, true)
+        if (matched) bindDesktopIcon(client, matched)
+      }
+
       client.icon = ClientIcons.sourceFor(client, DesktopEntries.applications.values || [], Quickshell.iconPath)
     })
+
+    for (var addrKey in pendingDesktopByAddress) {
+      if (!liveAddresses[addrKey]) continue
+      if (!nextKnown[addrKey]) nextPendingByAddr[addrKey] = pendingDesktopByAddress[addrKey]
+    }
+    pendingDesktopByAddress = nextPendingByAddr
+    knownAddresses = nextKnown
+
+    var nextProbedPids = ({})
+    for (var pKey in probedPids) {
+      if (livePids[pKey]) nextProbedPids[pKey] = true
+    }
+    probedPids = nextProbedPids
+    if (newPidsToProbe.length) queuePidProbe(newPidsToProbe)
+
     clients = visible
     trayClients = parked
     clampTrayHighlight()
@@ -1072,17 +1408,23 @@ Item {
   }
 
   function setCroppedIcon(address, originalSource, cachedPath) {
-    var nextClients = clients.slice()
-    for (var i = 0; i < nextClients.length; i++) {
-      var client = nextClients[i]
-      if (String(client.address) !== String(address) || String(client.icon) !== String(originalSource)) continue
-      var updated = ({})
-      for (var key in client) updated[key] = client[key]
-      updated.icon = cachedPath
-      nextClients[i] = updated
-      clients = nextClients
-      return
+    function patch(list) {
+      var next = list.slice()
+      for (var i = 0; i < next.length; i++) {
+        var client = next[i]
+        if (String(client.address) !== String(address) || String(client.icon) !== String(originalSource)) continue
+        var updated = ({})
+        for (var key in client) updated[key] = client[key]
+        updated.icon = cachedPath
+        next[i] = updated
+        return next
+      }
+      return null
     }
+    var patchedClients = patch(clients)
+    if (patchedClients) { clients = patchedClients; return }
+    var patchedTray = patch(trayClients)
+    if (patchedTray) trayClients = patchedTray
   }
 
   // ---- IPC ----------------------------------------------------------------
@@ -1121,6 +1463,15 @@ Item {
     function snowEnabled(): string { return String(root.snowEnabled) }
     function snowSettings(): string { var d = ({ enabled: root.snowEnabled }); for (var k in root.snowSettings) d[k] = root.snowSettings[k]; return JSON.stringify(d) }
     function setSnow(key: string, value: string): string { return root.setSnowSetting(key, value) }
+    function registerDesktopLaunch(desktopRef: string): string { return root.registerDesktopLaunchRef(desktopRef) }
+    function setDesktopIcon(clientClass: string, initialClass: string, icon: string): string { return root.setDesktopIconForPair(clientClass, initialClass, icon) }
+    function clearDesktopIcon(clientClass: string, initialClass: string): string { return root.clearDesktopIconForPair(clientClass, initialClass) }
+    function desktopIcons(): string { return JSON.stringify(ClientIcons.desktopIconsSnapshot()) }
+    function clientIcons(): string {
+      return JSON.stringify(root.clients.concat(root.trayClients).map(function(c) {
+        return { address: c.address, class: c.class, initialClass: c.initialClass, pid: c.pid, icon: c.icon }
+      }))
+    }
   }
 
   FileView {
@@ -1186,6 +1537,7 @@ Item {
   }
 
   Component.onCompleted: {
+    desktopLaunchWatcher.running = true
     root.scheduleSync()
     root.refreshAnimationsEnabled()
     root.syncTrayClickWatch(true)
@@ -1447,6 +1799,9 @@ Item {
                           onIconCropped: function(address, originalSource, cachedPath) {
                             root.setCroppedIcon(address, originalSource, cachedPath)
                           }
+                          onIconFailed: function(address, failedSource) {
+                            root.handleIconFailed(address, failedSource)
+                          }
                         }
                         Text {
                           anchors.left: iconTile.right
@@ -1517,6 +1872,7 @@ Item {
           onTileSelected: function(index) { root.trayHighlight = index }
           onRestoreClient: function(address) { root.restoreFromTray(address) }
           onIconCropped: function(address, originalSource, cachedPath) { root.setCroppedIcon(address, originalSource, cachedPath) }
+          onIconFailed: function(address, failedSource) { root.handleIconFailed(address, failedSource) }
           Connections {
             target: root
             function onTrayActivateRequested(ws, index) { if (ws === panel.panelWs) traySlot.activateEntry(index) }

@@ -17,11 +17,11 @@ numbered slots and provides slot navigation, movement, and close actions.
   - `TraySlot.qml` - slot 0: system tray plus windows parked on `special:tray`, pinned under the slot list.
   - `SidebarDock.qml` - clock docked at the bottom of the sidebar.
 - `lib/` - JavaScript helpers for slot operations, client icon lookup/cache, player source lookup, media artwork tint, and visual snow state.
-- `scripts/` - icon processing utilities plus offline Docker tool containers (`scripts/test/`, `scripts/lint/`).
+- `scripts/` - icon processing and `.desktop` launch attribution utilities (`crop-icon.py`, `desktop-icons.py`) plus offline Docker tool containers (`scripts/test/`, `scripts/lint/`).
 - `script/` + `run.sh` - modular project runner with interactive TUI for host setup/restoration, status, reload, lint, and tests (see `docs/runner.md`).
 - `layouts/` - Hyprland Lua files shipped alongside the plugin (`splitstack.lua`, post-toggles `hypr-setup.lua`, and plugin `bindings.lua`).
 - `hooks/post-update.d/` - Omarchy post-update hook keeping `lua:splitstack` active after `omarchy update`.
-- `tests/` - Node.js tests for the JavaScript helpers and Lua tests for the layout.
+- `tests/` - Node.js tests for the JavaScript helpers, Lua tests for the layout, and Python tests for `.desktop` icon attribution.
 - `manifest.json` - Omarchy plugin metadata.
 
 `~/.config/hypr/splitstack.lua` is a compatibility loader for the layout in
@@ -173,6 +173,26 @@ IPC: `trayPrev`, `trayNext`, `openTrayMenu`, `activateTraySelection`,
 `trayClickOff <address>`, `trayMenuMove <1|-1>`, `trayMenuActivate`,
 `trayMenuBack`, `trayMenuClose`.
 
+### Client icons (`.desktop` priority)
+
+When an application is launched from a `.desktop` entry (detected automatically
+from `wayland-wm-app-daemon` launches and `/proc/<pid>` `GIO_LAUNCHED_DESKTOP_FILE`
+environment metadata, or via IPC), the `.desktop` entry's `Icon=` takes highest
+priority over heuristic icon search, overwrites any previously cached/cropped
+icon for that `class|initialClass` pair, and persists permanently in
+`~/.local/state/omarchy/open-clients/desktop-icons.json`. Heuristic search is
+used only as a fallback when no `.desktop` icon has been recorded for a client.
+
+IPC:
+
+```sh
+omarchy-shell mik.open-clients desktopIcons
+omarchy-shell mik.open-clients clientIcons
+omarchy-shell mik.open-clients registerDesktopLaunch Discord.desktop
+omarchy-shell mik.open-clients setDesktopIcon <class> <initialClass> <icon>
+omarchy-shell mik.open-clients clearDesktopIcon <class> <initialClass>
+```
+
 ### Visual snow
 
 A click-through fullscreen noise layer on every monitor. Visual snow always
@@ -197,6 +217,6 @@ See [`docs/runner.md`](docs/runner.md) for full runner usage.
 ./run.sh setup   # restore/apply Hyprland layout, bindings, bar, hook, snow, and reload
 ./run.sh status  # inspect live Hyprland layout, hooks, and visual snow state
 ./run.sh check   # run offline Docker lint + unit tests + omarchy plugin validate
-./run.sh test    # run JS and Lua unit tests in Docker
+./run.sh test    # run JS, Lua, and Python unit tests in Docker
 ./run.sh lint    # run ShellCheck, Lua, JS, Python, and JSON checks in Docker
 ```

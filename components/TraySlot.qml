@@ -35,6 +35,7 @@ Item {
   signal tileSelected(int index)
   signal restoreClient(string address)
   signal iconCropped(string address, string originalSource, string cachedPath)
+  signal iconFailed(string address, string failedSource)
 
   readonly property color hoverFill: Style.hoverFillFor(Color.bar.text, Color.accent, Color.urgent)
   readonly property var trayItems: SystemTray.items.values
@@ -645,6 +646,9 @@ Item {
               client: tile.modelData.client
               onIconCropped: function(address, originalSource, cachedPath) {
                 root.iconCropped(address, originalSource, cachedPath)
+              }
+              onIconFailed: function(address, failedSource) {
+                root.iconFailed(address, failedSource)
               }
             }
           }

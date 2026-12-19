@@ -39,7 +39,7 @@ cmd_lint() {
     done
 
     echo "-> Checking Python syntax"
-    for f in scripts/*.py; do
+    for f in scripts/*.py tests/*.py; do
       [ -f "$f" ] || continue
       python3 -B -c "import ast, sys; ast.parse(open(sys.argv[1], encoding=\"utf-8\").read(), filename=sys.argv[1])" "$f"
     done
