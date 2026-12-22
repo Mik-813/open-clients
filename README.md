@@ -112,8 +112,9 @@ slot row: accent `0` in the number gutter, same margins, 58px minimum height,
 selected (a hairline separates it from the slot list only while that list
 scrolls).
 
-Tray apps and parked windows are always visible as 46px icon tiles (wrapping
-into evenly balanced rows; only an empty tray shows "Tray empty"). Unselected
+Tray apps and parked windows are always visible as 46px icon tiles (4 per
+row, each row filled before wrapping; only an empty tray shows "Tray empty";
+tiles shrink slightly if font scaling leaves no room for 4). Unselected
 tiles render at 55% opacity (full opacity on hover or active keyboard
 selection), while the last-selected program keeps a low-opacity accent
 selection border (75% icon opacity) after the tray blurs. Left click activates

@@ -49,10 +49,11 @@ Item {
   }
   readonly property bool showIcons: entries.length > 0
   readonly property real areaWidth: width - sideMargin * 2 - gutterWidth - 1
-  readonly property int maxPerRow: Math.max(1, Math.floor(areaWidth / tileSize))
-  readonly property int rowCount: Math.ceil(entries.length / maxPerRow)
-  readonly property int perRow: rowCount > 0 ? Math.ceil(entries.length / rowCount) : 1
-  readonly property real gridHeight: showIcons ? rowCount * tileSize : 0
+  readonly property int perRow: 4
+  // Shrinks below tileSize only when font scaling leaves no room for a full row.
+  readonly property real gridTileSize: Math.max(1, Math.min(tileSize, Math.floor(areaWidth / perRow)))
+  readonly property int rowCount: Math.ceil(entries.length / perRow)
+  readonly property real gridHeight: showIcons ? rowCount * gridTileSize : 0
 
   // Same rhythm as a slot: max(58, rows * 46 + 12).
   implicitHeight: Math.max(minHeight, (showIcons ? gridHeight : tileSize) + verticalPadding * 2)
@@ -606,8 +607,8 @@ Item {
         readonly property bool lastSelected: root.highlightIndex === index
         readonly property bool highlighted: root.selected && lastSelected
         readonly property bool hot: tileMouse.containsMouse || highlighted
-        width: root.tileSize
-        height: root.tileSize
+        width: root.gridTileSize
+        height: root.gridTileSize
 
         Rectangle {
           anchors.fill: parent
@@ -626,7 +627,7 @@ Item {
           IconImage {
             visible: !tile.isWindow
             anchors.centerIn: parent
-            implicitSize: Math.round(root.tileSize * 0.45)
+            implicitSize: Math.round(root.gridTileSize * 0.45)
             source: tile.isWindow ? "" : String(tile.modelData.item.icon || "")
             asynchronous: true
           }
