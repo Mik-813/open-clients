@@ -124,6 +124,10 @@ reload); with animations off, every transition is instant.
   the taskbar (`SUPER + Z/Y`, `SUPER + SHIFT + H/L`, `SUPER + CTRL + 1-9, 0`,
   `SUPER + [ / ]`) keep working.
 
+| Full | Overlay, after `SUPER + J` |
+| --- | --- |
+| ![Full mode: the sidebar on the right with slots and tray](docs/images/mode-full.png) | ![Overlay mode: only the slots at the top right](docs/images/mode-overlay-slots.png) |
+
 | Shortcut | In Overlay mode |
 | --- | --- |
 | `SUPER + J/K`, `SUPER + SHIFT + J/K`, `SUPER + Tab`, `SUPER + SHIFT + Tab` | shows the slots |
@@ -134,6 +138,8 @@ reload); with animations off, every transition is instant.
 An overlay disappears 1 second after the last key press. The countdown pauses
 while the pointer is over it or a tray menu is open.
 
+![Overlay mode: the tray kept up by its open menu](docs/images/mode-overlay-tray-menu.png)
+
 - `SUPER + B` - switch between Full and Overlay (from Hidden: back to Full).
 - `SUPER + .` - open the settings, as do the gears in the Omarchy bar and next
   to the sidebar clock. The bar gear also works in Hidden.
@@ -142,6 +148,8 @@ while the pointer is over it or a tray menu is open.
 
 The settings hold the mode and the overlay time (0.3 to 5 seconds) and persist
 in `~/.cache/omarchy/open-clients/taskbar.json`.
+
+![The settings window: taskbar mode and overlay time](docs/images/settings.png)
 
 IPC: `toggleSidebar`, `setTaskbarMode <full|overlay|hidden>`,
 `setOverlayTimeout <ms>`, `taskbarSettings`, `openSettings`, `hideOverlay`.
