@@ -31,7 +31,6 @@ Item {
   property real verticalPadding: Style.space(6)
   property real minHeight: Style.space(58)
 
-  signal selectRequested()
   signal tileSelected(int index)
   signal restoreClient(string address)
   signal iconCropped(string address, string originalSource, string cachedPath)
@@ -535,14 +534,6 @@ Item {
     color: Util.alpha(Color.bar.text, 0.10)
   }
 
-  // Clicking the tray row outside a tile selects the tray slot (and nothing more).
-  MouseArea {
-    anchors.fill: parent
-    acceptedButtons: Qt.LeftButton
-    cursorShape: root.selected ? Qt.ArrowCursor : Qt.PointingHandCursor
-    onClicked: root.selectRequested()
-  }
-
   Text {
     id: gutter
     x: root.sideMargin
@@ -557,7 +548,7 @@ Item {
     HoverHandler { id: gutterHover }
     PanelToolTip {
       visible: gutterHover.hovered
-      text: "SUPER + 0 select tray slot\nSUPER + [ / ] select tray program\nSUPER + \\ open menu / activate / restore\nSUPER + SHIFT + 0 send focused window to tray"
+      text: "SUPER + [ / ] select tray program\nSUPER + \\ open menu / activate / restore\nSUPER + SHIFT + 0 send focused window to tray"
     }
   }
 

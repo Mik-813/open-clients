@@ -132,8 +132,6 @@ is selected.
 
 Keys (`~/.config/hypr/bindings.lua`):
 
-- `SUPER + 0` (or clicking the tray row) - select the tray slot without
-  affecting slot scrolling or regular slot cycling.
 - `SUPER + H` / `SUPER + L` - select the previous / next tray program
   (wraps; does not auto-open tray menus).
 - `SUPER + \` - act on the selected (or last-selected) tray program: open/close
@@ -147,8 +145,8 @@ Keys (`~/.config/hypr/bindings.lua`):
   empty (wraps; never enters the tray).
 - `SUPER + SHIFT + K` / `SUPER + SHIFT + J` - move the focused window one slot
   up / down.
-- `SUPER + SHIFT + H` / `SUPER + SHIFT + L` - step back / forward through
-  Hyprland's focus history (windows on special workspaces are skipped).
+- `SUPER + SHIFT + H` / `SUPER + SHIFT + L` - move the focused window to the
+  previous / next monitor (onto its active workspace; focus follows).
 - `SUPER + Z` - toggle the split; `SUPER + Y` - focus the pinned window.
 - `SUPER + [` / `SUPER + ]` - focus the previous / next monitor.
 
@@ -169,8 +167,8 @@ Selecting a tray entry with `SUPER + H` / `SUPER + L`:
 While a tray menu is open the shell switches Hyprland to the `tray-menu`
 submap (and back to the default when the menu closes, whether by keys,
 activation, an outside click or stepping with `SUPER + H` / `SUPER + L`).
-Tray and slot/taskbar keys (`SUPER + H/L`, `SUPER + \`, `SUPER + 0`,
-`SUPER + Tab`, `SUPER + 1-9`, `SUPER + J/K`) stay bound in it:
+Tray and slot/taskbar keys (`SUPER + H/L`, `SUPER + \`, `SUPER + Tab`,
+`SUPER + 1-9`, `SUPER + J/K`) stay bound in it:
 
 - `Down/J`, `Up/K` - move the highlight (skips separators and disabled rows,
   wraps).

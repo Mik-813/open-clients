@@ -499,27 +499,6 @@ Item {
     return true
   }
 
-  // SUPER + 0 / clicking the tray row: select the tray slot without opening
-  // any tray menu. If a parked window is already the highlighted tray entry,
-  // preview it so it stays consistent with being selected.
-  function selectTray(ws) {
-    var active = activeClientFor(ws)
-    if (activeTrayMenu) {
-      guardTrayFocus(ws, active ? active.address : "", 400)
-      activeTrayMenu.close()
-    } else if (active) {
-      // Also guard against focus-return echoes when a sidebar press closed a
-      // tray menu immediately before this click ran.
-      guardTrayFocus(ws, active.address, 300)
-    }
-    setSelectedFor(ws, traySlot)
-    var items = trayItemCount()
-    if (trayHighlight >= items && trayHighlight < trayEntryCount()) {
-      showTrayPreview(ws, trayClients[trayHighlight - items].address)
-    }
-    return "tray"
-  }
-
   // SUPER + [ / ]: step the highlighted tray program without auto-opening its
   // menu. Parked windows still preview on the workspace while selected.
   function stepTray(ws, direction) {
@@ -1024,7 +1003,6 @@ Item {
   // ---- selection ----------------------------------------------------------
 
   function selectSlot(ws, index) {
-    if (index === traySlot) return selectTray(ws)
     if (index < 0) return "invalid slot"
     setSelectedFor(ws, index)
     var rows = rowsForSlot(ws, index)
@@ -1056,7 +1034,6 @@ Item {
     cycleAt = now
     var ws = cycleWs
     var index = SlotMoves.cyclePosition(selectedFor(ws), Number(direction), slotCountFor(ws))
-    if (index === traySlot) return selectTray(ws)
     setSelectedFor(ws, index)
     var rows = rowsForSlot(ws, index)
     var address = rows.length ? normalizeAddress(rows[0].address) : ""
@@ -1159,7 +1136,7 @@ Item {
     return selectAddress(addr)
   }
 
-  // 1..9 = slots, 0 = tray (SlotMoves.TRAY_SLOT).
+  // 1..9 = slots, 0 = tray (SlotMoves.TRAY_SLOT; only used by moveActiveToSlot).
   function slotIndex(number) { return SlotMoves.slotIndexForNumber(number) }
 
   // ---- optimistic open / close -------------------------------------------
@@ -1921,7 +1898,6 @@ Item {
           divider: slotsFlick.contentHeight > slotsFlick.height
           highlightIndex: root.trayHighlight
           hiddenClients: root.trayClients
-          onSelectRequested: root.selectTray(panel.panelWs)
           onTileSelected: function(index) { root.trayHighlight = index }
           onRestoreClient: function(address) { root.restoreFromTray(address) }
           onIconCropped: function(address, originalSource, cachedPath) { root.setCroppedIcon(address, originalSource, cachedPath) }
