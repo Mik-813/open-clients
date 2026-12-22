@@ -16,7 +16,7 @@ numbered slots and provides slot navigation, movement, and close actions.
   - `SpacesBar.qml` - Zen-style spaces tabs (with editor and tooltips) pinned to the top of the sidebar.
   - `TraySlot.qml` - slot 0: system tray plus windows parked on `special:tray`, pinned under the slot list.
   - `SidebarDock.qml` - clock docked at the bottom of the sidebar.
-- `lib/` - JavaScript helpers for slot operations, client icon lookup/cache, player source lookup, media artwork tint, and visual snow state.
+- `lib/` - JavaScript helpers for slot operations, client icon lookup/cache, player source lookup, media artwork tint, visual snow state, and per-display spaces.
 - `scripts/` - icon processing and `.desktop` launch attribution utilities (`crop-icon.py`, `desktop-icons.py`) plus offline Docker tool containers (`scripts/test/`, `scripts/lint/`).
 - `script/` + `run.sh` - modular project runner with interactive TUI for host setup/restoration, status, reload, lint, and tests (see `docs/runner.md`).
 - `layouts/` - Hyprland Lua files shipped alongside the plugin (`splitstack.lua`, post-toggles `hypr-setup.lua`, and plugin `bindings.lua`).
@@ -75,18 +75,25 @@ players (mpv, Spotify, ...) are separate channels.
 
 ### Spaces
 
+Each display has its own workspaces 1-10, and its sidebar lists only those.
+Omarchy does the numbering (`o.workspaces`, Hyprland ids 1-10 for the first
+display, 11-20 for the second, ...) and remembers each physical display, so it
+gets the same workspaces back after a reconnect. While a display is unplugged,
+its workspaces with windows join the remaining display's numbers and keep their
+name and icon. On Omarchy versions without `o.workspaces` the shortcuts use
+Hyprland's global workspace numbers.
+
 Named workspaces with icons shown as horizontal tabs at the top of the
 sidebar, above the slots, stored in
 `~/.cache/omarchy/open-clients/spaces.json` (starts with a single "Main").
 Tabs wrap into evenly balanced rows (same tab count per row), each centered
-in the sidebar; spaces active on another monitor are hidden. A plain accent `+`
+in the sidebar. A plain accent `+`
 (10px, 2px stroke, no background, centered on the first row's icons and in the
 same column as the slot numbers) is overlaid at the
 left edge (outside the tab layout, with an equal
-inset reserved on both sides so centering stays true) and creates the next
-free workspace, opening a name/icon editor; right-click a tab to edit or
-remove it. Hovering shows the shortcut below the tab (`SUPER + CTRL + <n>`
-for workspaces 1-10). There are no underlines, borders or backgrounds: the active
+inset reserved on both sides so centering stays true) and creates the display's
+next free workspace, opening a name/icon editor; right-click a tab to edit or
+remove it. Hovering shows the shortcut below the tab (`SUPER + CTRL + <n>`). There are no underlines, borders or backgrounds: the active
 tab's icon and bold name turn accent, while inactive tabs are muted and
 brighten on hover (no hover fill). A space with
 an icon but no name shows only its icon (no "Unnamed" label) in a square tab,
@@ -148,7 +155,11 @@ Keys (`~/.config/hypr/bindings.lua`):
 - `SUPER + SHIFT + H` / `SUPER + SHIFT + L` - move the focused window to the
   previous / next monitor (onto its active workspace; focus follows).
 - `SUPER + Z` - toggle the split; `SUPER + Y` - focus the pinned window.
-- `SUPER + [` / `SUPER + ]` - focus the previous / next monitor.
+- `SUPER + [` / `SUPER + ]` - select the previous / next display. The workspace
+  shortcuts below act on the selected display only.
+- `SUPER + CTRL + 1-9, 0` - switch the selected display to its workspace 1-10.
+- `SUPER + CTRL + SHIFT + 1-9, 0` - move the focused window to that workspace
+  and follow it; add `ALT` to stay where you are.
 
 Omarchy's own `SUPER + arrows`, `SUPER + SHIFT + arrows`, `SUPER + X` and
 `SUPER + ALT + Left/Right` are left alone; the plugin unbinds Omarchy's

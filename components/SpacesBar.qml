@@ -6,6 +6,7 @@ import Quickshell.Wayland
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
+import "../lib/DisplaySpaces.js" as DisplaySpaces
 
 // Zen-style spaces pinned to the top of the sidebar, above the slot list.
 Column {
@@ -21,8 +22,9 @@ Column {
   topPadding: Style.space(8)
   bottomPadding: topPadding
 
-  function focusWorkspace(id) {
-    Quickshell.execDetached(["hyprctl", "dispatch", "hl.dsp.focus({ workspace = \"" + id + "\" })"])
+  function focusSpace(space) {
+    Quickshell.execDetached(["hyprctl", "dispatch",
+      DisplaySpaces.focusExpression(space, root.monitorName, root.monitorName in root.blocks)])
   }
 
   // ---- spaces model ------------------------------------------------------
@@ -36,31 +38,24 @@ Column {
   property var spaces: []
   property bool spacesLoaded: false
 
-  readonly property var otherActiveIds: {
-    var ids = []
-    var mons = Hyprland.monitors.values
-    for (var i = 0; i < mons.length; i++) {
-      var m = mons[i]
-      if (!m || m === root.monitor || !m.activeWorkspace) continue
-      if (root.monitor && m.name === root.monitor.name) continue
-      ids.push(Number(m.activeWorkspace.id))
-    }
-    return ids
-  }
+  // Omarchy's display -> workspace block mapping (default/hypr/monitor-workspaces.lua).
+  readonly property string monitorName: monitor ? monitor.name : ""
+  property var blocks: ({})
+  property var merged: ({})
+  readonly property int block: monitorName in blocks ? blocks[monitorName]
+    : activeWsId > 0 ? DisplaySpaces.blockOf(activeWsId) : 0
 
-  readonly property var displaySpaces: {
-    var out = []
-    var seen = false
-    for (var i = 0; i < spaces.length; i++) {
-      var s = spaces[i]
-      if (s.id === activeWsId) seen = true
-      else if (otherActiveIds.indexOf(s.id) !== -1) continue
-      out.push({ id: s.id, name: s.name, icon: s.icon, stored: true })
-    }
-    if (!seen && activeWsId > 0)
-      out.push({ id: activeWsId, name: "", icon: "", stored: false })
-    return out.sort(function(a, b) { return a.id - b.id })
-  }
+  readonly property var displaySpaces: DisplaySpaces.spacesFor({
+    spaces: root.spaces,
+    workspaces: Hyprland.workspaces.values.map(function(ws) {
+      return { id: Number(ws.id), monitor: ws.monitor ? ws.monitor.name : "" }
+    }),
+    blocks: root.blocks,
+    merged: root.merged,
+    monitor: root.monitorName,
+    block: root.block,
+    activeId: root.activeWsId
+  })
 
   function defaultSpaces() { return [{ id: 1, name: "Main", icon: root.defaultIcon }] }
 
@@ -92,9 +87,28 @@ Column {
     var used = spaces.map(function(s) { return s.id })
     var ws = Hyprland.workspaces.values
     for (var i = 0; i < ws.length; i++) used.push(Number(ws[i].id))
-    var id = 1
-    while (used.indexOf(id) !== -1) id++
-    return id
+    return DisplaySpaces.nextFreeId(root.block, used)
+  }
+
+  readonly property string blocksDir: (Quickshell.env("XDG_STATE_HOME") || Quickshell.env("HOME") + "/.local/state")
+    + "/omarchy/monitors"
+
+  FileView {
+    path: root.blocksDir + "/workspaces"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: root.blocks = DisplaySpaces.parseBlocks(text())
+    onLoadFailed: root.blocks = ({})
+  }
+
+  FileView {
+    path: root.blocksDir + "/workspaces-merged"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: root.merged = DisplaySpaces.parseMerged(text())
+    onLoadFailed: root.merged = ({})
   }
 
   FileView {
@@ -133,14 +147,15 @@ Column {
 
   function openEditor(space, isNew) {
     root.editorIsNew = isNew
-    root.editorId = space.id
+    root.editorId = space.storeId
     root.editorName = space.name || ""
     root.editorIcon = space.icon || (isNew ? root.iconChoices[0] : root.unnamedIcon)
     root.editorOpen = true
   }
 
   function addSpace() {
-    root.openEditor({ id: root.nextFreeId(), name: "", icon: "" }, true)
+    var id = root.nextFreeId()
+    if (id) root.openEditor({ storeId: id, name: "", icon: "" }, true)
   }
 
   function commitEditor(name, icon) {
@@ -151,7 +166,7 @@ Column {
     else list[idx] = entry
     root.saveSpaces(list)
     root.editorOpen = false
-    if (root.editorIsNew) root.focusWorkspace(entry.id)
+    if (root.editorIsNew) root.focusSpace({ id: entry.id, guest: false })
   }
 
   function removeEditorSpace() {
@@ -164,17 +179,6 @@ Column {
   }
 
   // ---- spaces: horizontal tabs, wrapped into evenly filled centered rows --
-  function shortcutFor(id) {
-    return id >= 1 && id <= 10 ? "SUPER + CTRL + " + (id % 10) : ""
-  }
-
-  function tooltipFor(space) {
-    var label = space.name || ("Workspace " + space.id)
-    var keys = root.shortcutFor(space.id)
-    if (keys) return label + " - " + keys
-    return (space.name ? space.name + " - " : "") + "Workspace " + space.id + " - no shortcut"
-  }
-
   Item {
     id: spacesBox
     anchors.horizontalCenter: parent.horizontalCenter
@@ -322,13 +326,13 @@ Column {
           acceptedButtons: Qt.LeftButton | Qt.RightButton
           cursorShape: Qt.PointingHandCursor
           onContainsMouseChanged: {
-            if (containsMouse) root.requestTooltip(spaceTab, root.tooltipFor(spaceTab.modelData))
+            if (containsMouse) root.requestTooltip(spaceTab, DisplaySpaces.tooltipFor(spaceTab.modelData))
             else root.dropTooltip(spaceTab)
           }
           onClicked: function(mouse) {
             root.dropTooltip(spaceTab)
             if (mouse.button === Qt.RightButton) root.openEditor(spaceTab.modelData, false)
-            else root.focusWorkspace(spaceTab.modelData.id)
+            else root.focusSpace(spaceTab.modelData)
           }
         }
       }
@@ -377,7 +381,7 @@ Column {
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
         onContainsMouseChanged: {
-          if (containsMouse) root.requestTooltip(addButton, "New space")
+          if (containsMouse) root.requestTooltip(addButton, root.nextFreeId() ? "New space" : "All 10 workspaces of this display are in use")
           else root.dropTooltip(addButton)
         }
         onClicked: { root.dropTooltip(addButton); root.addSpace() }

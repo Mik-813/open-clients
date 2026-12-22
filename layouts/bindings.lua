@@ -22,6 +22,15 @@ hl.unbind("SUPER + SHIFT + Tab")
 o.bind("SUPER + Tab",         "Next window (taskbar order)",     "omarchy-shell mik.open-clients taskbarNext", { repeating = true })
 o.bind("SUPER + SHIFT + Tab", "Previous window (taskbar order)", "omarchy-shell mik.open-clients taskbarPrev", { repeating = true })
 
+-- Workspace numbers count within the focused display. Omarchy maps them to
+-- Hyprland's global ids; versions without that feature get the global ids.
+local workspaces = o.workspaces or {
+  focus = function(slot) return hl.dsp.focus({ workspace = tostring(slot) }) end,
+  move_window = function(slot, follow)
+    return hl.dsp.window.move({ workspace = tostring(slot), follow = follow ~= false })
+  end,
+}
+
 for slot = 1, 10 do
   local number = slot % 10
 
@@ -31,9 +40,9 @@ for slot = 1, 10 do
   hl.unbind("SUPER + SHIFT + ALT + " .. key)
   hl.unbind("SUPER + CTRL + " .. key)
 
-  o.bind("SUPER + CTRL + " .. key, "Switch to workspace " .. slot, hl.dsp.focus({ workspace = tostring(slot) }))
-  o.bind("SUPER + CTRL + SHIFT + " .. key, "Move window to workspace " .. slot, hl.dsp.window.move({ workspace = tostring(slot) }))
-  o.bind("SUPER + CTRL + SHIFT + ALT + " .. key, "Move window silently to workspace " .. slot, hl.dsp.window.move({ workspace = tostring(slot), follow = false }))
+  o.bind("SUPER + CTRL + " .. key, "Switch to workspace " .. slot, workspaces.focus(slot))
+  o.bind("SUPER + CTRL + SHIFT + " .. key, "Move window to workspace " .. slot, workspaces.move_window(slot))
+  o.bind("SUPER + CTRL + SHIFT + ALT + " .. key, "Move window silently to workspace " .. slot, workspaces.move_window(slot, false))
 
   hl.unbind("SUPER + " .. number)
 
