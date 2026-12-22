@@ -12,6 +12,7 @@ import "lib/ClientIcons.js" as ClientIcons
 import "lib/FocusHistory.js" as FocusHistory
 import "lib/PlayerSource.js" as PlayerSource
 import "lib/SnowState.js" as SnowState
+import "lib/TaskbarMode.js" as TaskbarMode
 import "components" as Components
 
 Item {
@@ -63,7 +64,6 @@ Item {
   readonly property color sidebarBackground: Qt.tint(Color.bar.background, Qt.rgba(0, 0, 0, dimOpacity))
   // Darker than both the bar and the dimmed sidebar so the spaces/slots divider reads as a groove.
   readonly property color separatorColor: Qt.tint(Color.bar.background, Qt.rgba(0, 0, 0, Math.min(1, dimOpacity + 0.25)))
-  property bool sidebarVisible: true
   // Mirrors Hyprland's animations:enabled so UI transitions follow the global setting.
   property bool animationsEnabled: false
 
@@ -83,11 +83,6 @@ Item {
 
   function refreshAnimationsEnabled() {
     if (!animationsQuery.running) animationsQuery.running = true
-  }
-
-  function toggleSidebar() {
-    sidebarVisible = !sidebarVisible
-    return sidebarVisible ? "shown" : "hidden"
   }
 
   // ---- Visual snow -------------------------------------------------------
@@ -159,6 +154,121 @@ Item {
     onLoaded: root.loadSnow(text())
     onLoadFailed: root.loadSnow("{}")
   }
+
+  // ---- Taskbar mode ------------------------------------------------------
+
+  // Full shows the sidebar, Overlay only shows the segment a stepping shortcut
+  // works on, Hidden shows nothing and ignores taskbar shortcuts.
+  property string taskbarMode: TaskbarMode.FULL
+  property int overlayTimeout: TaskbarMode.DEFAULT_TIMEOUT
+  property bool taskbarLoaded: false
+  readonly property bool sidebarVisible: taskbarLoaded && taskbarMode === TaskbarMode.FULL
+  property bool settingsOpen: false
+
+  property string overlaySegment: ""
+  property int overlayWs: 0
+  property bool overlayHovered: false
+
+  onOverlayHoveredChanged: syncOverlayTimer()
+  onActiveTrayMenuChanged: syncOverlayTimer()
+
+  function setTaskbarMode(mode) {
+    mode = String(mode || "").trim()
+    if (!TaskbarMode.isMode(mode)) return "error: unknown mode (full|overlay|hidden)"
+    if (mode === taskbarMode) return mode
+    if (activeTrayMenu) activeTrayMenu.close()
+    hideOverlay()
+    taskbarMode = mode
+    saveTaskbar()
+    return mode
+  }
+
+  function toggleSidebar() {
+    return setTaskbarMode(TaskbarMode.toggled(taskbarMode))
+  }
+
+  function setOverlayTimeout(ms) {
+    overlayTimeout = TaskbarMode.clampTimeout(Number(ms))
+    saveTaskbar()
+    return String(overlayTimeout)
+  }
+
+  function openSettings() {
+    if (activeTrayMenu) activeTrayMenu.close()
+    hideOverlay()
+    settingsOpen = true
+    return "opened"
+  }
+
+  // Entry point for keyboard shortcuts; mouse interaction bypasses it.
+  function shortcut(action, run) {
+    if (!TaskbarMode.allows(taskbarMode, action)) return "disabled"
+    var segment = TaskbarMode.segmentFor(taskbarMode, action)
+    // Shown first: a tray menu needs its panel mapped to open.
+    if (segment) showOverlay(segment, action === "cycleSlot" ? cycleWorkspace() : activeWorkspace())
+    return run()
+  }
+
+  function showOverlay(segment, ws) {
+    if (segment !== "tray" && activeTrayMenu) activeTrayMenu.close()
+    overlayWs = ws
+    overlaySegment = segment
+    syncOverlayTimer()
+  }
+
+  function hideOverlay() {
+    if (!overlaySegment) return "none"
+    if (activeTrayMenu) activeTrayMenu.close()
+    overlaySegment = ""
+    overlayHovered = false
+    syncOverlayTimer()
+    return "hidden"
+  }
+
+  function syncOverlayTimer() {
+    if (!overlaySegment || overlayHovered || activeTrayMenu) overlayTimer.stop()
+    else overlayTimer.restart()
+  }
+
+  Timer {
+    id: overlayTimer
+    interval: root.overlayTimeout
+    onTriggered: root.hideOverlay()
+  }
+
+  function loadTaskbar(raw) {
+    var state = TaskbarMode.parse(raw)
+    taskbarMode = state.mode
+    overlayTimeout = state.overlayTimeout
+    taskbarLoaded = true
+  }
+
+  function saveTaskbar() {
+    if (taskbarLoaded) taskbarSaveDebounce.restart()
+  }
+
+  Timer {
+    id: taskbarSaveDebounce
+    interval: 250
+    onTriggered: taskbarMkdir.running = true
+  }
+
+  Process {
+    id: taskbarMkdir
+    command: ["mkdir", "-p", root.snowStateDir]
+    onExited: taskbarFile.setText(TaskbarMode.serialize(root.taskbarMode, root.overlayTimeout))
+  }
+
+  FileView {
+    id: taskbarFile
+    path: root.snowStateDir + "/taskbar.json"
+    printErrors: false
+    atomicWrites: true
+    onLoaded: root.loadTaskbar(text())
+    onLoadFailed: if (!root.taskbarLoaded) root.loadTaskbar("{}")
+  }
+
+  Components.SettingsWindow { service: root }
 
   // ---- Persistent .desktop icon registry ----------------------------------
 
@@ -1028,10 +1138,13 @@ Item {
   property double cycleAt: 0
   property var pendingCycle: null
 
+  function cycleWorkspace() {
+    return !cycleWs || Date.now() - cycleAt > 400 ? activeWorkspace() : cycleWs
+  }
+
   function cycleSlotHeld(direction) {
-    var now = Date.now()
-    if (!cycleWs || now - cycleAt > 400) cycleWs = activeWorkspace()
-    cycleAt = now
+    cycleWs = cycleWorkspace()
+    cycleAt = Date.now()
     var ws = cycleWs
     var index = SlotMoves.cyclePosition(selectedFor(ws), Number(direction), slotCountFor(ws))
     setSelectedFor(ws, index)
@@ -1461,22 +1574,22 @@ Item {
 
   IpcHandler {
     target: "mik.open-clients"
-    function focusSlot(value: string): string { return root.selectSlot(root.activeWorkspace(), root.slotIndex(Number(value))) }
-    function trayPrev(): string { return root.stepTray(root.activeWorkspace(), -1) }
-    function trayNext(): string { return root.stepTray(root.activeWorkspace(), 1) }
-    function openTrayMenu(): string { return root.openTrayMenu(root.activeWorkspace()) }
-    function activateTraySelection(): string { return root.activateTraySelection(root.activeWorkspace()) }
-    function sendSelectedToTray(): string { return root.sendSelectedToTray(root.activeWorkspace()) }
-    function sendActiveToTray(): string { return root.sendActiveToTray(root.activeWorkspace()) }
-    function restoreFromTray(value: string): string { return root.restoreFromTray(value) }
+    function focusSlot(value: string): string { return root.shortcut("focusSlot", () => root.selectSlot(root.activeWorkspace(), root.slotIndex(Number(value)))) }
+    function trayPrev(): string { return root.shortcut("trayPrev", () => root.stepTray(root.activeWorkspace(), -1)) }
+    function trayNext(): string { return root.shortcut("trayNext", () => root.stepTray(root.activeWorkspace(), 1)) }
+    function openTrayMenu(): string { return root.shortcut("openTrayMenu", () => root.openTrayMenu(root.activeWorkspace())) }
+    function activateTraySelection(): string { return root.shortcut("activateTraySelection", () => root.activateTraySelection(root.activeWorkspace())) }
+    function sendSelectedToTray(): string { return root.shortcut("sendSelectedToTray", () => root.sendSelectedToTray(root.activeWorkspace())) }
+    function sendActiveToTray(): string { return root.shortcut("sendActiveToTray", () => root.sendActiveToTray(root.activeWorkspace())) }
+    function restoreFromTray(value: string): string { return root.shortcut("restoreFromTray", () => root.restoreFromTray(value)) }
     function trayState(): string { return JSON.stringify({ selected: root.selectedFor(root.activeWorkspace()) === root.traySlot, highlight: root.trayHighlight, items: root.trayItemCount(), parked: root.trayClients.map(function(c) { return c.address }), preview: root.trayPreviewAddress || null, menu: root.activeTrayMenu ? root.activeTrayMenu.menuState() : null }) }
-    function cycleSlot(value: string): string { return root.cycleSlotHeld(Number(value)) }
-    function taskbarNext(): string { return root.taskbarCycle(root.activeWorkspace(), 1) }
-    function taskbarPrev(): string { return root.taskbarCycle(root.activeWorkspace(), -1) }
-    function focusHistoryBack(): string { return root.focusHistory(root.activeWorkspace(), -1) }
-    function focusHistoryForward(): string { return root.focusHistory(root.activeWorkspace(), 1) }
-    function moveActiveBy(value: string): string { return root.moveActiveBy(root.activeWorkspace(), Number(value)) }
-    function moveActiveToSlot(value: string): string { return root.moveActiveToSlot(root.activeWorkspace(), root.slotIndex(Number(value))) }
+    function cycleSlot(value: string): string { return root.shortcut("cycleSlot", () => root.cycleSlotHeld(Number(value))) }
+    function taskbarNext(): string { return root.shortcut("taskbarNext", () => root.taskbarCycle(root.activeWorkspace(), 1)) }
+    function taskbarPrev(): string { return root.shortcut("taskbarPrev", () => root.taskbarCycle(root.activeWorkspace(), -1)) }
+    function focusHistoryBack(): string { return root.shortcut("focusHistoryBack", () => root.focusHistory(root.activeWorkspace(), -1)) }
+    function focusHistoryForward(): string { return root.shortcut("focusHistoryForward", () => root.focusHistory(root.activeWorkspace(), 1)) }
+    function moveActiveBy(value: string): string { return root.shortcut("moveActiveBy", () => root.moveActiveBy(root.activeWorkspace(), Number(value))) }
+    function moveActiveToSlot(value: string): string { return root.shortcut("moveActiveToSlot", () => root.moveActiveToSlot(root.activeWorkspace(), root.slotIndex(Number(value)))) }
     function closeActive(): string { return root.closeActiveClient() }
     function reloadPinned(): string { root.reloadPinned(); return "ok" }
     function selectPinnedSlot(): string { return root.selectPinnedSlot() }
@@ -1489,6 +1602,11 @@ Item {
     function selectedSlotIndex(): string { return String(root.selectedFor(root.activeWorkspace())) }
     function toggleSidebar(): string { return root.toggleSidebar() }
     function sidebarVisible(): string { return String(root.sidebarVisible) }
+    function hideOverlay(): string { return root.hideOverlay() }
+    function openSettings(): string { return root.shortcut("openSettings", () => root.openSettings()) }
+    function taskbarSettings(): string { return JSON.stringify({ mode: root.taskbarMode, overlayTimeout: root.overlayTimeout, overlay: root.overlaySegment }) }
+    function setTaskbarMode(value: string): string { return root.setTaskbarMode(value) }
+    function setOverlayTimeout(value: string): string { return root.setOverlayTimeout(value) }
     function toggleSnow(): string { return root.toggleSnow() }
     function snowEnabled(): string { return String(root.snowEnabled) }
     function snowSettings(): string { var d = ({ enabled: root.snowEnabled }); for (var k in root.snowSettings) d[k] = root.snowSettings[k]; return JSON.stringify(d) }
@@ -1589,12 +1707,23 @@ Item {
         readonly property string pinnedAddress: root.pinnedAddressFor(panelWs)
 
         screen: modelData
-        visible: root.sidebarVisible
+        readonly property string segment: root.overlayWs === panelWs ? root.overlaySegment : ""
+        readonly property bool full: root.sidebarVisible
+        readonly property bool showSlots: full || segment === "slots"
+        readonly property bool showTray: full || segment === "tray"
+
+        // Overlay mode keeps the window mapped, empty and click-through between
+        // uses: unmapping on every overlay can crash Qt's Wayland client.
+        visible: root.taskbarLoaded && root.taskbarMode !== TaskbarMode.HIDDEN
+        onShowTrayChanged: if (!showTray) closePopups()
+        mask: full ? null : segmentRegion
+        Region { id: segmentRegion; item: backdrop }
         anchors { top: true; bottom: true; right: true }
         implicitWidth: Style.space(244)
         color: "transparent"
         surfaceFormat.opaque: false
-        exclusionMode: ExclusionMode.Auto
+        // Normal reserves nothing but still keeps clear of the Omarchy bar.
+        exclusionMode: full ? ExclusionMode.Auto : ExclusionMode.Normal
         WlrLayershell.namespace: "mik-open-clients"
         WlrLayershell.layer: WlrLayer.Top
 
@@ -1607,8 +1736,26 @@ Item {
           traySlot.close()
           spacesBar.editorOpen = false
         }
-        Rectangle { anchors.fill: parent; z: -2; color: Color.bar.background }
-        Rectangle { anchors.fill: parent; z: -1; color: "black"; opacity: root.dimOpacity }
+        // The visible area: the whole panel, or just the overlay's segment.
+        Item {
+          id: backdrop
+          z: -1
+          width: parent.width
+          y: !panel.full && panel.segment === "tray" ? traySlot.y : 0
+          height: panel.full ? parent.height
+            : panel.segment === "tray" ? traySlot.height
+            : panel.segment === "slots" ? Math.min(slotsColumn.implicitHeight, parent.height) : 0
+          Rectangle { anchors.fill: parent; color: Color.bar.background }
+          Rectangle { anchors.fill: parent; color: "black"; opacity: root.dimOpacity }
+        }
+        Item {
+          anchors.fill: backdrop
+          z: 1000
+          HoverHandler {
+            enabled: !panel.full && panel.segment !== ""
+            onHoveredChanged: root.overlayHovered = hovered
+          }
+        }
         Item {
           anchors.fill: parent
           z: 1000
@@ -1620,6 +1767,7 @@ Item {
 
         Components.SpacesBar {
           id: spacesBar
+          visible: panel.full
           anchors { left: parent.left; right: parent.right; top: parent.top }
           background: root.sidebarBackground
           animate: root.animationsEnabled
@@ -1627,6 +1775,7 @@ Item {
 
         Rectangle {
           id: spacesSeparator
+          visible: panel.full
           anchors { left: parent.left; right: parent.right; top: spacesBar.bottom; leftMargin: Style.space(12); rightMargin: Style.space(12) }
           height: 1
           color: root.separatorColor
@@ -1634,14 +1783,20 @@ Item {
 
         Column {
           id: bottomStack
+          visible: panel.full
           anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
           Components.MediaPlayer { width: parent.width; background: root.sidebarBackground; animate: root.animationsEnabled; onOpenSource: function(player) { root.focusPlayerSource(player) } }
-          Components.SidebarDock { width: parent.width; background: root.sidebarBackground; animate: root.animationsEnabled }
+          Components.SidebarDock { width: parent.width; background: root.sidebarBackground; animate: root.animationsEnabled; onSettingsRequested: root.openSettings() }
         }
 
         Flickable {
           id: slotsFlick
-          anchors { left: parent.left; right: parent.right; top: spacesSeparator.bottom; bottom: traySlot.top }
+          visible: panel.showSlots
+          anchors {
+            left: parent.left; right: parent.right
+            top: panel.full ? spacesSeparator.bottom : parent.top
+            bottom: panel.full ? traySlot.top : parent.bottom
+          }
           contentWidth: width
           contentHeight: slotsColumn.implicitHeight
           clip: true
@@ -1871,6 +2026,7 @@ Item {
 
         // Wheel cycles the selected window slot; the list follows via revealSlot.
         MouseArea {
+          visible: slotsFlick.visible
           anchors { left: slotsFlick.left; right: slotsFlick.right; top: slotsFlick.top; bottom: slotsFlick.bottom }
           acceptedButtons: Qt.NoButton
           property real pending: 0
@@ -1890,12 +2046,13 @@ Item {
         // Slot 0: system tray + windows parked on special:tray, pinned under the slot list.
         Components.TraySlot {
           id: traySlot
-          anchors { left: parent.left; right: parent.right; bottom: bottomStack.top }
+          visible: panel.showTray
+          anchors { left: parent.left; right: parent.right; bottom: panel.full ? bottomStack.top : parent.bottom }
           height: implicitHeight
           background: root.sidebarBackground
           animate: root.animationsEnabled
           selected: panel.selectedSlot === root.traySlot
-          divider: slotsFlick.contentHeight > slotsFlick.height
+          divider: panel.full && slotsFlick.contentHeight > slotsFlick.height
           highlightIndex: root.trayHighlight
           hiddenClients: root.trayClients
           onTileSelected: function(index) { root.trayHighlight = index }
@@ -1912,7 +2069,7 @@ Item {
         }
 
         Rectangle {
-          visible: slotsFlick.contentHeight > slotsFlick.height
+          visible: panel.showSlots && slotsFlick.contentHeight > slotsFlick.height
           anchors.right: slotsFlick.right
           anchors.rightMargin: Style.space(2)
           y: slotsFlick.y + slotsFlick.visibleArea.yPosition * slotsFlick.height

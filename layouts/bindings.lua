@@ -150,13 +150,23 @@ hl.define_submap("tray-menu", function()
   for number = 1, 9 do
     o.bind("SUPER + " .. number, "Focus client slot " .. number, tray_menu("focusSlot " .. number))
   end
+  o.bind("SUPER + period", "Taskbar settings", tray_menu("openSettings"))
+  -- Submaps hide the global binds, so repeat Omarchy's notification bind too.
+  o.bind("SUPER + comma", "Dismiss, invoke, or focus last notification", { ipc = "notifications.act" })
+  o.bind("SUPER + comma", "Hide taskbar overlay", tray_menu("hideOverlay"))
   hl.bind("Escape", tray_menu_close, { description = "Tray menu: close" })
   hl.bind("catchall", tray_menu_close)
 end)
 
--- Toggle the open-clients sidebar.
+-- Switch the taskbar between Full and Overlay (Hidden goes back to Full).
 hl.unbind("SUPER + B")
-o.bind("SUPER + B", "Toggle clients sidebar", "omarchy-shell mik.open-clients toggleSidebar")
+o.bind("SUPER + B", "Toggle taskbar full / overlay", "omarchy-shell mik.open-clients toggleSidebar")
+
+hl.unbind("SUPER + period")
+o.bind("SUPER + period", "Taskbar settings", "omarchy-shell mik.open-clients openSettings")
+
+-- Added next to Omarchy's own SUPER + comma notification bind, so no unbind.
+o.bind("SUPER + comma", "Hide taskbar overlay", "omarchy-shell -q mik.open-clients hideOverlay")
 
 -- Toggle visual snow overlay (code:48 = "'" key, layout-independent like Omarchy defaults).
 hl.unbind("SUPER + code:48")

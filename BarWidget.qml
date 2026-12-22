@@ -28,14 +28,14 @@ BarWidget {
     if (root.service) root.service.setSnowSetting(key, value)
   }
 
-  implicitWidth: root.vertical ? Math.max(button.implicitWidth, snowButton.implicitWidth) : button.implicitWidth + snowButton.implicitWidth
-  implicitHeight: root.vertical ? button.implicitHeight + snowButton.implicitHeight : Math.max(button.implicitHeight, snowButton.implicitHeight)
+  implicitWidth: buttons.implicitWidth
+  implicitHeight: buttons.implicitHeight
 
   // Column on vertical bars, Row on horizontal ones.
   Grid {
     id: buttons
     anchors.centerIn: parent
-    columns: root.vertical ? 1 : 2
+    columns: root.vertical ? 1 : 3
     spacing: 0
 
     BarIconButton {
@@ -44,7 +44,7 @@ BarWidget {
       text: "󰕰"
       active: root.shown
       activeColor: Commons.Color.accent
-      tooltipText: (root.shown ? "Hide" : "Show") + " clients sidebar (SUPER + B)"
+      tooltipText: (root.shown ? "Switch taskbar to overlay" : "Show full taskbar") + " (SUPER + B)"
       onPressed: function(b) {
         if (root.service) root.service.toggleSidebar()
       }
@@ -60,6 +60,15 @@ BarWidget {
       onPressed: function(b) {
         if (b === Qt.RightButton) root.snowPopupOpen = !root.snowPopupOpen
         else if (root.service) root.service.toggleSnow()
+      }
+    }
+
+    BarIconButton {
+      bar: root.bar
+      text: "󰒓"
+      tooltipText: "Taskbar settings (SUPER + .)"
+      onPressed: function(b) {
+        if (root.service) root.service.openSettings()
       }
     }
   }

@@ -12,6 +12,7 @@ Column {
   property color background: Color.bar.background
   property bool altClock: false
   property bool animate: true
+  signal settingsRequested()
 
   spacing: Style.space(8)
   topPadding: Style.space(8)
@@ -51,6 +52,23 @@ Column {
       anchors.fill: clockColumn
       cursorShape: Qt.PointingHandCursor
       onClicked: root.altClock = !root.altClock
+    }
+
+    Text {
+      anchors { right: parent.right; rightMargin: Style.space(12); verticalCenter: parent.verticalCenter }
+      text: "󰒓"
+      color: root.text
+      opacity: gearMouse.containsMouse ? 1 : 0.6
+      font.family: Style.font.family
+      font.pixelSize: Style.font.title
+      MouseArea {
+        id: gearMouse
+        anchors.fill: parent
+        anchors.margins: -Style.space(8)
+        hoverEnabled: true
+        cursorShape: Qt.PointingHandCursor
+        onClicked: root.settingsRequested()
+      }
     }
   }
 }
