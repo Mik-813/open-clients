@@ -6,8 +6,8 @@ numbered slots and provides slot navigation, movement, and close actions.
 ## Layout
 
 - `OpenClients.qml` - plugin entry point and slot state/UI.
-- `BarWidget.qml` - bar buttons: sidebar toggle (`SUPER + B`) and visual snow toggle
-  (`SUPER + '`, right-click for settings); both use the theme accent color.
+- `BarWidget.qml` - bar buttons: taskbar mode toggle (`SUPER + B`), visual snow toggle
+  (`SUPER + '`, right-click for settings) and a gear for the taskbar settings.
 - `components/` - reusable QML components:
   - `ClientIcon.qml` - client icon rendering.
   - `MediaPlayer.qml` - full-width MPRIS player band (browser music, Spotify, ...) with blurred cover art,
@@ -15,8 +15,9 @@ numbered slots and provides slot navigation, movement, and close actions.
   - `VisualSnow.qml` + `shaders/snow.frag(.qsb)` - fullscreen static-noise overlay.
   - `SpacesBar.qml` - Zen-style spaces tabs (with editor and tooltips) pinned to the top of the sidebar.
   - `TraySlot.qml` - slot 0: system tray plus windows parked on `special:tray`, pinned under the slot list.
-  - `SidebarDock.qml` - clock docked at the bottom of the sidebar.
-- `lib/` - JavaScript helpers for slot operations, client icon lookup/cache, player source lookup, media artwork tint, visual snow state, and per-display spaces.
+  - `SidebarDock.qml` - clock and settings gear docked at the bottom of the sidebar.
+  - `SettingsWindow.qml` - taskbar mode and overlay timeout settings.
+- `lib/` - JavaScript helpers for slot operations, client icon lookup/cache, player source lookup, media artwork tint, visual snow state, per-display spaces, and taskbar modes.
 - `scripts/` - icon processing and `.desktop` launch attribution utilities (`crop-icon.py`, `desktop-icons.py`) plus offline Docker tool containers (`scripts/test/`, `scripts/lint/`).
 - `script/` + `run.sh` - modular project runner with interactive TUI for host setup/restoration, status, reload, lint, and tests (see `docs/runner.md`).
 - `layouts/` - Hyprland Lua files shipped alongside the plugin (`splitstack.lua`, post-toggles `hypr-setup.lua`, and plugin `bindings.lua`).
@@ -111,6 +112,40 @@ reload); with animations off, every transition is instant.
 `[bar] background` 35% toward black on every theme set (override with
 `DARKEN_BAR_AMOUNT`), so the Omarchy bar and the sidebar stay matched.
 
+### Taskbar modes
+
+- **Full** - the sidebar is always shown and reserves its space.
+- **Overlay** - the sidebar is hidden and reserves nothing. Shortcuts that step
+  through something briefly show just that segment on the focused display;
+  shortcuts that act right away show nothing.
+- **Hidden** - nothing is shown and the taskbar shortcuts (slots, tray and
+  settings) are off. `SUPER + B` brings Full back and `SUPER + W` still closes
+  the active window. Window, workspace and display shortcuts that do not use
+  the taskbar (`SUPER + Z/Y`, `SUPER + SHIFT + H/L`, `SUPER + CTRL + 1-9, 0`,
+  `SUPER + [ / ]`) keep working.
+
+| Shortcut | In Overlay mode |
+| --- | --- |
+| `SUPER + J/K`, `SUPER + SHIFT + J/K`, `SUPER + Tab`, `SUPER + SHIFT + Tab` | shows the slots |
+| `SUPER + H/L` | shows the tray |
+| `SUPER + \` | shows the tray until its menu closes |
+| `SUPER + 1-9`, `SUPER + SHIFT + 0-9`, `SUPER + W` | shows nothing |
+
+An overlay disappears 1 second after the last key press. The countdown pauses
+while the pointer is over it or a tray menu is open.
+
+- `SUPER + B` - switch between Full and Overlay (from Hidden: back to Full).
+- `SUPER + .` - open the settings, as do the gears in the Omarchy bar and next
+  to the sidebar clock. The bar gear also works in Hidden.
+- `SUPER + ,` - hide a visible overlay right away. Omarchy's own notification
+  action on the same keys still runs.
+
+The settings hold the mode and the overlay time (0.3 to 5 seconds) and persist
+in `~/.cache/omarchy/open-clients/taskbar.json`.
+
+IPC: `toggleSidebar`, `setTaskbarMode <full|overlay|hidden>`,
+`setOverlayTimeout <ms>`, `taskbarSettings`, `openSettings`, `hideOverlay`.
+
 ### Tray
 
 The tray is "slot 0", pinned to the bottom of the slot area and built like a
@@ -180,7 +215,7 @@ While a tray menu is open the shell switches Hyprland to the `tray-menu`
 submap (and back to the default when the menu closes, whether by keys,
 activation, an outside click or stepping with `SUPER + H` / `SUPER + L`).
 Tray and slot/taskbar keys (`SUPER + H/L`, `SUPER + \`, `SUPER + Tab`,
-`SUPER + 1-9`, `SUPER + J/K`) stay bound in it:
+`SUPER + 1-9`, `SUPER + J/K`, `SUPER + .`, `SUPER + ,`) stay bound in it:
 
 - `Down/J`, `Up/K` - move the highlight (skips separators and disabled rows,
   wraps).
