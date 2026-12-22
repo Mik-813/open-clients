@@ -778,7 +778,7 @@ Item {
   }
 
   function slotHotkeyHint(index, pinned) {
-    if (pinned) return "SUPER + X  focus pinned window\nSUPER + Z  unpin"
+    if (pinned) return "SUPER + Y  focus pinned window\nSUPER + Z  unpin"
     if (index < 0 || index >= SlotMoves.MIN_SLOTS) return ""
     var key = String(index + 1)
     return "SUPER + " + key + "  select slot\nSUPER + SHIFT + " + key + "  move client here"
@@ -1038,6 +1038,59 @@ Item {
   function cycleSlot(ws, direction) {
     var next = SlotMoves.cyclePosition(selectedFor(ws), direction, slotCountFor(ws))
     return selectSlot(ws, next)
+  }
+
+  // Held SUPER+J/K repeats faster than hyprctl round-trips. Separate
+  // visibility and focus dispatches from overlapping calls then race: focus
+  // can hit a still-parked window, Hyprland moves focus to the other monitor
+  // and later repeats cycle that workspace. So a repeat burst stays pinned to
+  // the workspace it started on, selection updates immediately, and only the
+  // latest target is dispatched, as one ordered Lua call.
+  property int cycleWs: 0
+  property double cycleAt: 0
+  property var pendingCycle: null
+
+  function cycleSlotHeld(direction) {
+    var now = Date.now()
+    if (!cycleWs || now - cycleAt > 400) cycleWs = activeWorkspace()
+    cycleAt = now
+    var ws = cycleWs
+    var index = SlotMoves.cyclePosition(selectedFor(ws), Number(direction), slotCountFor(ws))
+    if (index === traySlot) return selectTray(ws)
+    setSelectedFor(ws, index)
+    var rows = rowsForSlot(ws, index)
+    var address = rows.length ? normalizeAddress(rows[0].address) : ""
+    if (address && !/^0x[0-9a-f]+$/.test(address)) address = ""
+    if (address) {
+      setActiveFor(ws, address)
+      recordFocus(ws, address)
+    }
+    pendingCycle = { ws: ws, address: address }
+    if (!cycleDispatchTimer.running) cycleDispatchTimer.start()
+    return address ? "ok" : "empty"
+  }
+
+  function flushCycleDispatch() {
+    var p = pendingCycle
+    pendingCycle = null
+    if (!p) return
+    var lua = "function() require('splitstack').set_visible(" + Number(p.ws) + ", '" + (p.address || "none") + "')"
+    if (p.address) {
+      queuePendingFocus(p.address)
+      lua += "; hl.dispatch(hl.dsp.focus({ window = 'address:" + p.address + "' }))"
+    }
+    var mon = Hyprland.focusedMonitor
+    var wsObj = Hyprland.workspaces.values.find(function(w) { return Number(w.id) === Number(p.ws) })
+    if (wsObj && wsObj.monitor && (!p.address || !mon || wsObj.monitor.name !== mon.name))
+      lua += "; hl.dispatch(hl.dsp.focus({ monitor = '" + wsObj.monitor.name + "' }))"
+    Quickshell.execDetached(["hyprctl", "dispatch", lua + " end"])
+  }
+
+  Timer {
+    id: cycleDispatchTimer
+    interval: 30
+    repeat: false
+    onTriggered: root.flushCycleDispatch()
   }
 
   function scrollSlots(ws, delta) {
@@ -1440,7 +1493,7 @@ Item {
     function sendActiveToTray(): string { return root.sendActiveToTray(root.activeWorkspace()) }
     function restoreFromTray(value: string): string { return root.restoreFromTray(value) }
     function trayState(): string { return JSON.stringify({ selected: root.selectedFor(root.activeWorkspace()) === root.traySlot, highlight: root.trayHighlight, items: root.trayItemCount(), parked: root.trayClients.map(function(c) { return c.address }), preview: root.trayPreviewAddress || null, menu: root.activeTrayMenu ? root.activeTrayMenu.menuState() : null }) }
-    function cycleSlot(value: string): string { return root.cycleSlot(root.activeWorkspace(), Number(value)) }
+    function cycleSlot(value: string): string { return root.cycleSlotHeld(Number(value)) }
     function taskbarNext(): string { return root.taskbarCycle(root.activeWorkspace(), 1) }
     function taskbarPrev(): string { return root.taskbarCycle(root.activeWorkspace(), -1) }
     function focusHistoryBack(): string { return root.focusHistory(root.activeWorkspace(), -1) }

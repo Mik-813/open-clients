@@ -1,10 +1,11 @@
 -- splitstack.lua — a "monocle + master" custom layout for Hyprland (Lua config, 0.55+)
 --
 --   * Default: every window fills the whole work area (monocle).
---   * split   (SUPER+X, not split yet): a pane opens on the right and takes the focused
+--   * toggle  (SUPER+Z): split if monocle, unsplit if split.
+--   * split   (not split yet): a pane opens on the right and takes the focused
 --             window. All the other windows stack on the left, each filling the left pane.
---   * split   (SUPER+X, already split): swap the two visible windows (left <-> right).
---   * unsplit (SUPER+Z): back to full-screen monocle.
+--   * split / focuspinned (SUPER+Y, already split): focus the pinned (right) window.
+--   * unsplit: back to full-screen monocle.
 --   * With fewer than two windows the split always resolves by itself.
 --
 -- Register: require("splitstack") somewhere in hyprland.lua, then
@@ -321,6 +322,13 @@ local function on_message(ctx, msg)
     -- overwrite the event's window choice with a possibly stale active id.
     local sync_active_top = cmd ~= "refresh"
     local present = refresh(ctx, st, sync_active_top and aid or nil, sync_active_top)
+
+    if cmd == "toggle" then
+        cmd = st.split and "unsplit" or "split"
+    elseif cmd == "focuspinned" then
+        if not st.split then return end
+        cmd = "split"
+    end
 
     if cmd == "split" then
         if #st.order < 2 then return end

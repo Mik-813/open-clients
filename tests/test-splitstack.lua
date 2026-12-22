@@ -127,6 +127,20 @@ local content2 = f2:read("*a")
 f2:close()
 assert(not content2:find('"0x2"'), "pinned json should clear pinned window on unsplit")
 
+-- 4b. focuspinned is a no-op when not split; toggle splits/unsplits.
+last_dispatch = nil
+registered_layout.layout_msg(ctx, "focuspinned")
+assert_eq(last_dispatch, nil, "focuspinned must do nothing when not split")
+for _, t in ipairs(ctx.targets) do t.window.active = (t.window.address == "0x2") end
+registered_layout.layout_msg(ctx, "toggle")
+assert(splitstack._state[1].split, "toggle should split when monocle")
+assert_eq(splitstack._state[1].right, "0x2", "toggle pins the focused window")
+registered_layout.layout_msg(ctx, "focuspinned")
+assert_eq(last_dispatch.target.window.address, "0x2", "focuspinned focuses the pinned window")
+registered_layout.layout_msg(ctx, "toggle")
+assert(not splitstack._state[1].split, "toggle should unsplit when split")
+for _, t in ipairs(ctx.targets) do t.window.active = false end
+
 -- Parked windows sit below their monitor (y >= 24000), never left of x=0.
 local function parked(b) return b ~= nil and b.y >= 24000 end
 local function shown(b) return b ~= nil and b.y < 24000 end
