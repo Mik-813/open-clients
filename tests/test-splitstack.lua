@@ -143,11 +143,9 @@ registered_layout.layout_msg(ctx, "toggle")
 assert(not splitstack._state[1].split, "toggle should unsplit when split")
 for _, t in ipairs(ctx.targets) do t.window.active = false end
 
--- Parked windows sit below their monitor (y >= 24000), never left of x=0.
-local function parked(b) return b ~= nil and b.y >= 24000 end
-local function shown(b) return b ~= nil and b.y < 24000 end
+local function shown(b) return b ~= nil and b.y < 2000 end
 
--- "visible none" parks every window (bare desktop); "visible <addr>" restores.
+-- "visible none" hides the stack (bare desktop); "visible <addr>" restores.
 local placements = {}
 for _, t in ipairs(ctx.targets) do
     t.place = function(self, box) placements[self.window.address] = box end
@@ -155,10 +153,7 @@ end
 
 registered_layout.layout_msg(ctx, "visible none")
 registered_layout.recalculate(ctx)
-for _, addr in ipairs({ "0x1", "0x2", "0x3" }) do
-    assert(parked(placements[addr]),
-        "visible none should park " .. addr .. " off-screen")
-end
+assert_eq(splitstack._state[1].hidden_all, true, "visible none hides the stack")
 
 placements = {}
 registered_layout.layout_msg(ctx, "visible 0x2")
@@ -236,7 +231,7 @@ assert(setprops[1].window:find("^address:0x7"), "set_prop targets a window on th
 pl = {}
 registered_layout.recalculate(ctx7)
 assert(shown(pl["0x72"]) and pl["0x72"].x > 0, "pinned window must stay visible in the right pane")
-assert(parked(pl["0x71"]) and parked(pl["0x73"]), "stack windows are parked when the empty slot is selected")
+assert_eq(splitstack._state[7].hidden_all, true, "the stack stays hidden while the empty slot is selected")
 
 splitstack.set_visible("7", "0X73")
 assert_eq(splitstack._state[7].hidden_all, false, "set_visible <addr> unhides ws 7")
@@ -259,11 +254,8 @@ splitstack.set_visible(8, "0x82")
 registered_layout.recalculate(ctx8)
 assert(shown(pm["0x82"]) and pm["0x82"].x == 1920, "visible window on monitor 2")
 splitstack.set_visible(8, "none")
-pm = {}
 registered_layout.recalculate(ctx8)
-for _, a in ipairs({ "0x81", "0x82" }) do
-    assert(parked(pm[a]) and pm[a].x >= 1920 and pm[a].y <= 32767, a .. " parked within monitor 2 column and int16")
-end
+assert_eq(splitstack._state[8].hidden_all, true, "set_visible none hides the stack on monitor 2")
 
 -- 7. Grouping, against a small model of Hyprland's groups: one layout target per
 -- group, membership changes recalculate synchronously, and add() shows the added
@@ -356,10 +348,24 @@ local run = {
     end,
     lock = function(a) lookup(a.window).group.locked = a.action ~= "off" end,
     set_prop = function(a) recalc(lookup(a.window).workspace.id) end,
+    workspace_move = function(a) world.workspace_move = a.workspace .. " to " .. a.monitor end,
+    move = function(a)
+        local w = lookup(a.window)
+        local from, n = w.workspace.id, tonumber(a.workspace)
+        local to = { id = n or -99, name = a.workspace }
+        for _, m in ipairs(w.group and w.group.members or { w }) do
+            m.workspace = to
+            if world.active == m then world.active = nil end
+        end
+        recalc(from)
+        recalc(to.id)
+    end,
 }
 local function dsp(name) return function(arg) return { type = name, target = arg } end end
 _G.hl.dsp.group = { toggle = dsp("toggle"), active = dsp("active"), lock = dsp("lock") }
 _G.hl.dsp.window.set_prop = dsp("set_prop")
+_G.hl.dsp.window.move = dsp("move")
+_G.hl.dsp.workspace = { move = dsp("workspace_move") }
 _G.hl.dispatch = function(cmd) run[cmd.type](cmd.target) end
 _G.hl.get_active_window = function() return world.active end
 _G.hl.get_window = lookup
@@ -495,5 +501,90 @@ splitstack.ungroup("0xa1")
 assert_eq(ga.group, nil, "ungroup takes one window out")
 assert_eq(members(ge), "0xa2,0xa3,0xa4,0xa5", "ungroup leaves the rest grouped")
 settle()
+
+-- Show desktop moves the stack to a special workspace and back, as one group.
+local ha, hb, hc = open("0xc1", 22), open("0xc2", 22), open("0xc3", 22)
+local function on_ws(w, ws) return w.workspace.id == ws end
+splitstack.set_visible(22, "none")
+settle()
+for _, w in ipairs({ ha, hb, hc }) do
+    assert_eq(w.workspace.name, "special:splitstack-22", w.address .. " is hidden")
+end
+assert_eq(members(ha), "0xc1,0xc2,0xc3", "hiding keeps the group and its order")
+assert_eq(#splitstack._state[22].order, 3, "hidden windows stay in the layout order")
+splitstack.set_visible(22, "0xc2")
+settle()
+for _, w in ipairs({ ha, hb, hc }) do assert(on_ws(w, 22), w.address .. " is back") end
+assert_eq(members(ha), "0xc1,0xc2,0xc3", "restoring keeps the group and its order")
+assert_eq(ha.group.current, hb, "restoring shows the chosen window")
+
+-- The pinned window keeps its pane, and the split survives.
+set_active(hc)
+settle()
+message(22, "split")
+splitstack.set_visible(22, "none")
+settle()
+recalc(22)
+assert(on_ws(hc, 22) and not on_ws(ha, 22) and not on_ws(hb, 22), "only the stack hides while split")
+assert_eq(world.placed["0xc3"].x, 500, "the pinned window stays in the right pane")
+splitstack.set_visible(22, "0xc1")
+settle()
+assert_eq(splitstack._state[22].split, true, "the split survives show desktop")
+assert_eq(members(ha), "0xc1,0xc2", "the stack is grouped again")
+assert_eq(hc.group, nil, "the pinned window stays out of the group")
+set_active(hc)
+settle()
+message(22, "unsplit")
+
+-- A new window brings the stack back and is the one shown.
+splitstack.set_visible(22, "none")
+settle()
+local hd = open("0xc4", 22)
+assert(on_ws(ha, 22), "a new window restores the stack")
+assert_eq(members(hd), "0xc1,0xc2,0xc3,0xc4", "the new window joins the restored stack")
+assert_eq(hd.group.current, hd, "the new window is shown")
+
+-- An app activating its hidden window brings the stack back in place.
+splitstack.set_visible(22, "none")
+settle()
+set_active(hb)
+settle()
+assert(on_ws(hb, 22) and on_ws(ha, 22), "activation restores the stack")
+assert_eq(world.active, hb, "the activated window keeps focus")
+assert_eq(hb.group.current, hb, "the activated window is shown")
+
+-- Closing a hidden window leaves focus alone.
+splitstack.set_visible(22, "none")
+settle()
+set_active(other)
+settle()
+world.focus_log = {}
+hd.group:remove(hd)
+for i, w in ipairs(world.windows) do if w == hd then table.remove(world.windows, i) break end end
+fire_event("window.close", hd)
+settle()
+assert_eq(#world.focus_log, 0, "closing a hidden window does not move focus")
+assert(not on_ws(ha, 22), "the rest stays hidden")
+
+-- A config reload forgets the state while the stack is hidden.
+splitstack._state[22] = nil
+splitstack.set_visible(22, "0xc3")
+settle()
+assert(on_ws(ha, 22) and on_ws(hc, 22), "restoring works after a config reload")
+assert_eq(ha.group.current, hc, "the chosen window is shown after a reload")
+
+-- An emptied workspace is destroyed; restoring recreates it on its old monitor.
+assert_eq(world.workspace_move, nil, "an existing workspace stays on its monitor")
+for _, w in ipairs({ ha, hb, hc }) do w.monitor = { name = "HDMI-A-1" } end
+splitstack.set_visible(22, "none")
+settle()
+for _, w in ipairs({ ha, hb, hc }) do w.monitor = { name = "DP-1" } end
+local get_workspace = _G.hl.get_workspace
+_G.hl.get_workspace = function() return nil end
+splitstack.set_visible(22, "0xc1")
+_G.hl.get_workspace = get_workspace
+settle()
+assert(on_ws(ha, 22), "restoring works after the workspace was destroyed")
+assert_eq(world.workspace_move, "22 to HDMI-A-1", "the recreated workspace returns to its monitor")
 
 print("All splitstack layout tests passed successfully!")

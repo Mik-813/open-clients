@@ -17,8 +17,9 @@ local cfg = {
     ratio = 0.5,  -- width of the LEFT pane when split (0.1 .. 0.9)
 }
 
--- Where the stack goes while the desktop is shown.
-local PARK_OFFSET = 24000
+-- While the desktop is shown, workspace N's stack waits on special:splitstack-N.
+local HIDDEN_PREFIX = "special:splitstack-"
+local function hidden_name(key) return HIDDEN_PREFIX .. string.format("%d", key) end
 
 function M.setup(user)
     for k, v in pairs(user or {}) do cfg[k] = v end
@@ -100,7 +101,10 @@ local function ws_key(ctx)
     for _, t in ipairs(ctx.targets) do
         local w = t.window
         if w then
-            local ok, id = pcall(function() return w.workspace.id end)
+            local ok, id = pcall(function()
+                local ws = w.workspace
+                if tostring(ws.name or ""):sub(1, #HIDDEN_PREFIX) ~= HIDDEN_PREFIX then return ws.id end
+            end)
             if ok and id ~= nil then return id end
         end
     end
@@ -143,16 +147,57 @@ local function sync_pinned()
     end)
 end
 
+local function find_window(st, id)
+    local addr = addr_for_id(st, id)
+    return addr and hl.get_window and hl.get_window("address:" .. addr) or nil
+end
+
+local function hidden_window(key, st, id)
+    local w = find_window(st, id)
+    if w and w.workspace and w.workspace.name == hidden_name(key) then return w end
+end
+
+-- A config reload forgets the state, but the hidden windows are still there.
+local function recover_hidden(key)
+    local st = S[key]
+    if not key or not hl.get_windows then return st end
+    for _, hidden in ipairs(hl.get_windows()) do
+        if hidden.workspace and hidden.workspace.name == hidden_name(key) then
+            for _, w in ipairs(members_of(hidden)) do
+                if not st then
+                    st = state(key)
+                    st.hidden_all, st.addr, st.id_to_addr = true, {}, {}
+                end
+                local id = win_id(w)
+                if id ~= nil and not st.set[id] then
+                    st.set[id] = true
+                    st.order[#st.order + 1] = id
+                    st.mru[#st.mru + 1] = id
+                    st.addr[tostring(w.address):lower()] = id
+                    st.id_to_addr[id] = tostring(w.address)
+                end
+            end
+        end
+    end
+    return st
+end
+
 ---------------------------------------------------------------------------
 -- Reconcile state with the live target list, auto-resolve the split.
 ---------------------------------------------------------------------------
-local function refresh(ctx, st, aid)
+local function refresh(ctx, st, aid, key)
     local present = {}
     for _, t in ipairs(ctx.targets) do
         for _, w in ipairs(members_of(t.window)) do
             local id = win_id(w)
             if id ~= nil then present[id] = { window = w, target = t } end
         end
+    end
+
+    -- Windows hidden with the desktop shown are still part of the stack.
+    for _, id in ipairs(st.order) do
+        local w = not present[id] and hidden_window(key, st, id)
+        if w then present[id] = { window = w } end
     end
 
     -- prune closed windows
@@ -244,8 +289,7 @@ local syncing = false
 local function same(a, b) return a ~= nil and b ~= nil and win_id(a) == win_id(b) end
 
 local function live_window(key, st, id)
-    local addr = addr_for_id(st, id)
-    local w = addr and hl.get_window and hl.get_window("address:" .. addr)
+    local w = find_window(st, id)
     if w and not w.floating and w.workspace and w.workspace.id == key then return w end
 end
 
@@ -273,6 +317,10 @@ end
 
 local function grouped_as_wanted(key, st)
     local wins, top, right = stack_windows(key, st)
+    if st.hidden_all then return #wins == 0 end
+    for _, id in ipairs(st.order) do
+        if hidden_window(key, st, id) then return false end
+    end
     if right and right.group then return false end
     if #wins < 2 then return true end
     return in_order(top.group, wins) and same(top.group.current, top)
@@ -313,11 +361,38 @@ local function build_group(wins, top)
     end
 end
 
+-- Moving one member takes its whole group along, so look each window up again.
+local function move_stack(key, st)
+    local find = st.hidden_all and live_window or hidden_window
+    local target = st.hidden_all and hidden_name(key) or string.format("%d", key)
+    local gone = not st.hidden_all and hl.get_workspace and not hl.get_workspace(key)
+    local moved = false
+    for _, id in ipairs(st.order) do
+        local pinned = st.hidden_all and st.split and id == st.right
+        local w = not pinned and find(key, st, id)
+        if w then
+            if st.hidden_all or not st.monitor then st.monitor = w.monitor and w.monitor.name end
+            moved = true
+            hl.dispatch(hl.dsp.window.move({ workspace = target, follow = false, window = "address:" .. w.address }))
+        end
+    end
+    -- An emptied workspace is destroyed, and Hyprland recreates it on the focused
+    -- monitor. The old monitor may be unplugged by now, so failing is fine.
+    if gone and moved and st.monitor then
+        pcall(function()
+            hl.dispatch(hl.dsp.workspace.move({ workspace = target, monitor = st.monitor }))
+        end)
+    end
+end
+
 local function sync_group(key)
     local st = S[key]
     if not st or syncing then return end
     syncing = true
     pcall(function()
+        if st.hidden_all and st.split and st.right then ungroup(live_window(key, st, st.right)) end
+        move_stack(key, st)
+        if st.hidden_all then return end
         local wins, top, right = stack_windows(key, st)
         ungroup(right)
         if #wins < 2 then return end
@@ -332,6 +407,11 @@ local function sync_group(key)
         end
     end)
     syncing = false
+    if st.refocus then
+        st.refocus = nil
+        local w = live_window(key, st, st.top)
+        if w then hl.dispatch(hl.dsp.focus({ window = "address:" .. w.address })) end
+    end
 end
 
 local BUILTIN = { dwindle = true, master = true, monocle = true, scrolling = true }
@@ -340,7 +420,15 @@ local BUILTIN = { dwindle = true, master = true, monocle = true, scrolling = tru
 local function layout_is_ours(key)
     if not hl.get_workspace then return true end
     local ok, ws = pcall(hl.get_workspace, key)
-    if not ok or not ws then return false end
+    if not ok then return false end
+    if not ws then
+        -- An emptied workspace is destroyed, but its hidden stack must come back.
+        local st = S[key]
+        for _, id in ipairs(st and st.order or {}) do
+            if hidden_window(key, st, id) then return true end
+        end
+        return false
+    end
     local okl, tl = pcall(function() return ws.tiled_layout end)
     if not okl or type(tl) ~= "string" or tl == "" then return true end
     if tl:find("splitstack", 1, true) then return true end
@@ -370,12 +458,8 @@ local function place_all(ctx, st)
         local id = target_id(t)
         local in_right = st.split and id ~= nil and id == st.right and not t.window.group
 
-        -- Selected taskbar slot is empty: park everything so the desktop shows,
-        -- except the pinned window, which keeps its right pane.
         if in_right then
             t:place(box(a.x + lw, a.y, a.w - lw, a.h))
-        elseif st.hidden_all then
-            t:place(box(a.x, a.y + PARK_OFFSET, a.w, a.h))
         elseif st.split then
             t:place(box(a.x, a.y, lw, a.h))
         else
@@ -418,7 +502,7 @@ local function on_message(ctx, msg)
     local aid = active_id(ctx)
     local cmd, arg = tostring(msg):match("^%s*(%S+)%s*(.-)%s*$")
 
-    local present = refresh(ctx, st, aid)
+    local present = refresh(ctx, st, aid, key)
 
     if cmd == "toggle" then
         cmd = st.split and "unsplit" or "split"
@@ -511,13 +595,14 @@ local function on_message(ctx, msg)
         st.ratio = math.max(0.1, math.min(0.9, v))
 
     elseif cmd == "visible" then
-        -- "visible none": park every window so the bare desktop shows.
-        -- "visible <addr>": clear the park and keep the given window visible.
+        -- "visible none": hide the stack so the bare desktop shows.
+        -- "visible <addr>": bring the stack back.
         if arg == "none" or arg == "" then
             st.hidden_all = true
         else
             st.hidden_all = false
         end
+        request_group_sync(key)
 
     else
         return "splitstack: unknown message '" .. tostring(msg) .. "'"
@@ -544,7 +629,7 @@ hl.layout.register("splitstack", {
         -- active window here can be stale during pointer/click focus changes
         -- and rotate the monocle stack by one window.
         if not syncing then
-            refresh(ctx, st, nil)
+            refresh(ctx, st, nil, key)
             if not grouped_as_wanted(key, st) then request_group_sync(key) end
         end
         place_all(ctx, st)
@@ -570,10 +655,18 @@ hl.on("window.active", function(w)
         local id = win_id(w)
         if id == nil then return end
         adopt(w, id)
+        local name = w.workspace and tostring(w.workspace.name or "") or ""
+        if name:sub(1, #HIDDEN_PREFIX) == HIDDEN_PREFIX then
+            recover_hidden(tonumber(name:sub(#HIDDEN_PREFIX + 1)))
+        end
         for key, st in pairs(S) do
             if st.set[id] then
                 touch(st, id)
-                if not (st.split and id == st.right) then st.top = id end
+                if not (st.split and id == st.right) then
+                    st.top = id
+                    -- An app activated a hidden window: bring the stack back in place.
+                    if st.hidden_all then st.hidden_all, st.refocus = false, true end
+                end
                 request_group_sync(key)
             end
         end
@@ -683,7 +776,8 @@ end)
 -- monitor, this works for any workspace, so a panel on another monitor can't
 -- disturb the focused one.
 function M.set_visible(ws, arg)
-    local st = S[tonumber(ws)]
+    local key = tonumber(ws)
+    local st = recover_hidden(key)
     if not st then return end
     arg = tostring(arg or ""):lower()
     if arg == "none" or arg == "" then
@@ -692,8 +786,8 @@ function M.set_visible(ws, arg)
         st.hidden_all = false
         local id = st.addr and st.addr[arg]
         if id ~= nil and not (st.split and id == st.right) then st.top = id end
-        sync_group(tonumber(ws))
     end
+    sync_group(key)
     -- setprop recalculates every monitor's active workspace, including this one.
     local addr = nil
     for a in pairs(st.addr or {}) do addr = a; break end

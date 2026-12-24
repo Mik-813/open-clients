@@ -207,3 +207,11 @@ test("insertAt deduplicates existing occurrences and rejects invalid slot indice
   assert.equal(context.insertAt([[]], "0x1", -1).ok, false)
   assert.equal(context.insertAt([[]], "0x1", context.TRAY_SLOT).ok, false)
 })
+
+test("mapHiddenWorkspace maps a hidden stack back to its workspace only", () => {
+  const on = (id, name) => context.mapHiddenWorkspace({ address: "0x1", workspace: { id, name } }).workspace
+  assertSlots(on(-98, "special:splitstack-11"), { id: 11, name: "11" })
+  assertSlots(on(-97, "special:tray"), { id: -97, name: "special:tray" })
+  assertSlots(on(2, "2"), { id: 2, name: "2" })
+  assertSlots(context.mapHiddenWorkspace({ address: "0x1" }), { address: "0x1" })
+})

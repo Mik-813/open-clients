@@ -1089,15 +1089,19 @@ Item {
 
   // ---- focus / visibility -------------------------------------------------
 
-  function dispatchFocus(address) {
-    Quickshell.execDetached(["hyprctl", "dispatch", "hl.dsp.focus({ window = 'address:" + address + "' })"])
-  }
-
   // Targets the workspace explicitly: layout messages always hit the focused
   // monitor, so a panel on another monitor would disturb the wrong workspace.
   function dispatchVisible(ws, arg) {
     Quickshell.execDetached(["hyprctl", "dispatch",
       "function() require('splitstack').set_visible(" + Number(ws) + ", '" + arg + "') end"])
+  }
+
+  // One ordered Lua call: separate hyprctl processes could focus the window
+  // before it is back on its workspace.
+  function dispatchVisibleFocus(ws, address) {
+    Quickshell.execDetached(["hyprctl", "dispatch",
+      "function() require('splitstack').set_visible(" + Number(ws) + ", '" + address + "'); "
+      + "hl.dispatch(hl.dsp.focus({ window = 'address:" + address + "' })) end"])
   }
 
   function focusClient(client, fromHistory) {
@@ -1108,8 +1112,7 @@ Item {
     setActiveFor(ws, address)
     if (!fromHistory) recordFocus(ws, address)
     queuePendingFocus(address)
-    dispatchVisible(ws, address)
-    dispatchFocus(address)
+    dispatchVisibleFocus(ws, address)
     return true
   }
 
@@ -1369,10 +1372,7 @@ Item {
       lastSnapshot = ""
       clampTrayHighlight()
       Quickshell.execDetached(SlotMoves.closeWindowCommand(target))
-      if (returnTo && clientForAddress(returnTo)) {
-        dispatchVisible(ws, returnTo)
-        dispatchFocus(returnTo)
-      }
+      if (returnTo && clientForAddress(returnTo)) dispatchVisibleFocus(ws, returnTo)
       return "ok"
     }
     var active = activeClientFor(ws)
@@ -1451,6 +1451,7 @@ Item {
   function loadClients(raw) {
     var all
     try { all = JSON.parse(String(raw || "[]")) } catch (error) { return }
+    all.forEach(SlotMoves.mapHiddenWorkspace)
 
     var liveAddresses = ({})
     all.forEach(function(client) { liveAddresses[normalizeAddress(client.address)] = true })
