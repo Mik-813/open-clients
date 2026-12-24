@@ -765,8 +765,11 @@ Item {
     return "closed"
   }
 
+  // Moving a grouped window moves its whole group, so ungroup it first.
   function trayCommand(address) {
-    return "hl.dsp.window.move({ workspace = '" + trayWorkspaceName + "', follow = false, window = 'address:" + normalizeAddress(address) + "' })"
+    var target = normalizeAddress(address)
+    return "function() require('splitstack').ungroup('" + target + "'); hl.dispatch(hl.dsp.window.move({ workspace = '"
+      + trayWorkspaceName + "', follow = false, window = 'address:" + target + "' })) end"
   }
 
   function sendToTray(client) {
@@ -813,7 +816,7 @@ Item {
     var active = activeClientFor(ws)
     if (active) return sendToTray(active) ? "ok" : "client unavailable"
     Quickshell.execDetached(["hyprctl", "dispatch",
-      "hl.dsp.window.move({ workspace = '" + trayWorkspaceName + "', follow = false })"])
+      "function() require('splitstack').ungroup(); hl.dispatch(hl.dsp.window.move({ workspace = '" + trayWorkspaceName + "', follow = false })) end"])
     return "ok"
   }
 

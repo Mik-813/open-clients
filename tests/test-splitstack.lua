@@ -80,15 +80,17 @@ local ctx = {
 -- Recalculate initially
 registered_layout.recalculate(ctx)
 
+registered_layout.layout_msg(ctx, "history 1 0x2 0x1 0x3")
+
 -- 1. Focus t2, then trigger split
 t2.window.active = true
 t1.window.active = false
 t3.window.active = false
 registered_layout.layout_msg(ctx, "split")
 
--- Window t2 is pinned on the right, but first stack window (t1) must be focused
+-- Window t2 is pinned on the right, but the last used stack window (t1) must be focused
 assert_eq(last_dispatch.type, "focus", "split should dispatch focus")
-assert_eq(last_dispatch.target.window.address, "0x1", "first window in stack should be focused after split")
+assert_eq(last_dispatch.target.window.address, "0x1", "last used stack window should be focused after split")
 
 -- Check pinned json was created
 local f = io.open("/tmp/omarchy-splitstack-pinned.json", "r")
@@ -174,18 +176,18 @@ registered_layout.recalculate(ctx)
 assert(shown(placements["0x4"]),
     "a newly opened window must be placed on-screen after visible none")
 
--- "history" from the taskbar reorders windows (most recent first); the window
--- shown after the visible one closes is the next one in that history.
+-- "history" from the taskbar sets the focus history (most recent first), not the
+-- window order; the window shown after the visible one closes is the next one in that history.
 for _, t in ipairs(ctx.targets) do t.window.active = (t.window.address == "0x4") end
 registered_layout.layout_msg(ctx, "visible 0x4")
 registered_layout.recalculate(ctx)
 registered_layout.layout_msg(ctx, "history 1 0x4 0x1 0x3")
 local st = splitstack._state[1]
-assert_eq(table.concat(st.order, ","), "0x4,0x1,0x3,0x2", "window order follows focus history")
+assert_eq(table.concat(st.order, ","), "0x1,0x2,0x3,0x4", "focus history must not change the window order")
 assert_eq(table.concat(st.mru, ","), "0x4,0x1,0x3,0x2", "mru follows focus history")
 registered_layout.layout_msg(ctx, "history 1 0X3 0xdead")
-assert_eq(st.order[1], "0x3", "history addresses are case-insensitive, unknown ones ignored")
-assert_eq(#st.order, 4, "history never drops known windows")
+assert_eq(st.mru[1], "0x3", "history addresses are case-insensitive, unknown ones ignored")
+assert_eq(#st.mru, 4, "history never drops known windows")
 
 registered_layout.layout_msg(ctx, "history 1 0x4 0x1 0x3")
 assert_eq(splitstack._state[1].top, "0x4", "0x4 is visible before closing")
@@ -241,13 +243,12 @@ assert_eq(splitstack._state[7].hidden_all, false, "set_visible <addr> unhides ws
 assert_eq(splitstack._state[7].top, "0x73", "set_visible <addr> shows that window (case-insensitive)")
 pl = {}
 registered_layout.recalculate(ctx7)
-assert(shown(pl["0x73"]) and parked(pl["0x71"]), "0x73 shown, 0x71 parked")
+assert(shown(pl["0x73"]), "0x73 shown")
 
 splitstack.set_visible(7, "0x72")
 assert_eq(splitstack._state[7].top, "0x73", "selecting the pinned window keeps the stack's top")
 splitstack.set_visible(99, "none") -- unknown workspace: no error
--- Second monitor (x = 1920): parked windows stay in that monitor's column, so
--- focusing one never moves monitor focus to the left output.
+-- Second monitor (x = 1920): windows stay in that monitor's column.
 local m2 = { make_target("0x81", 8), make_target("0x82", 8) }
 local pm = {}
 for _, t in ipairs(m2) do t.place = function(self, b) pm[self.window.address] = b end end
@@ -257,7 +258,6 @@ registered_layout.recalculate(ctx8)
 splitstack.set_visible(8, "0x82")
 registered_layout.recalculate(ctx8)
 assert(shown(pm["0x82"]) and pm["0x82"].x == 1920, "visible window on monitor 2")
-assert(parked(pm["0x81"]) and pm["0x81"].x == 1920, "hidden window parked below monitor 2, not left of x=0")
 splitstack.set_visible(8, "none")
 pm = {}
 registered_layout.recalculate(ctx8)
@@ -265,5 +265,235 @@ for _, a in ipairs({ "0x81", "0x82" }) do
     assert(parked(pm[a]) and pm[a].x >= 1920 and pm[a].y <= 32767, a .. " parked within monitor 2 column and int16")
 end
 
+-- 7. Grouping, against a small model of Hyprland's groups: one layout target per
+-- group, membership changes recalculate synchronously, and add() shows the added
+-- window, taking focus along if the previously shown one had it.
+local world = { windows = {}, active = nil, timers = {}, errors = {}, focus_log = {}, placed = {} }
+
+local function fail(msg)
+    table.insert(world.errors, msg)
+    error(msg)
+end
+
+local function recalc(ws)
+    local targets, seen = {}, {}
+    for _, w in ipairs(world.windows) do
+        if w.workspace.id == ws and not w.floating and not (w.group and seen[w.group]) then
+            if w.group then seen[w.group] = true end
+            targets[#targets + 1] = {
+                window = w.group and w.group.current or w,
+                place = function(self, b) world.placed[self.window.address] = b end,
+            }
+        end
+    end
+    world.placed = {}
+    local c = { targets = targets, area = { x = 0, y = 0, w = 1000, h = 800 } }
+    registered_layout.recalculate(c)
+    return c
+end
+
+local function set_active(w)
+    if w and w.group then w.group.current = w end
+    if world.active == w then return end
+    world.active = w
+    table.insert(world.focus_log, w and w.address or "none")
+    if w then fire_event("window.active", w) end
+end
+
+local function group_index(g, w)
+    for i, m in ipairs(g.members) do if m == w then return i end end
+end
+
+local function new_group(first)
+    local g = { members = { first }, size = 1, current = first, locked = false }
+    function g:add(w, i)
+        if group_index(self, w) then return end
+        if self.locked then fail("add to a locked group") end
+        if w.group then fail("add would bring along a whole group") end
+        i = i or self.size + 1
+        if i < 1 or i > self.size + 1 then fail("index out of range") end
+        table.insert(self.members, i, w)
+        self.size, w.group = self.size + 1, self
+        local had_focus = world.active == self.current
+        self.current = w
+        if had_focus then set_active(w) end
+        recalc(w.workspace.id)
+    end
+    function g:remove(w)
+        local i = group_index(self, w) or fail("not a member")
+        local cur = group_index(self, self.current)
+        table.remove(self.members, i)
+        self.size, w.group = self.size - 1, nil
+        if (cur >= i and i > 1) or cur > self.size then cur = cur - 1 end
+        self.current = self.members[math.max(cur, 1)]
+        recalc(w.workspace.id)
+    end
+    first.group = g
+    return g
+end
+
+local function lookup(selector)
+    if type(selector) == "table" then return selector end
+    for _, w in ipairs(world.windows) do
+        if "address:" .. w.address == selector then return w end
+    end
+end
+
+local run = {
+    focus = function(a) set_active(lookup(a.window)) end,
+    toggle = function(a)
+        local w = lookup(a.window)
+        if w.group then fail("toggle would dissolve the group") end
+        new_group(w)
+        recalc(w.workspace.id)
+    end,
+    active = function(a)
+        local g = lookup(a.window).group
+        local had_focus = world.active == g.current
+        g.current = g.members[a.index]
+        if had_focus then set_active(g.current) end
+        recalc(g.current.workspace.id)
+    end,
+    lock = function(a) lookup(a.window).group.locked = a.action ~= "off" end,
+    set_prop = function(a) recalc(lookup(a.window).workspace.id) end,
+}
+local function dsp(name) return function(arg) return { type = name, target = arg } end end
+_G.hl.dsp.group = { toggle = dsp("toggle"), active = dsp("active"), lock = dsp("lock") }
+_G.hl.dsp.window.set_prop = dsp("set_prop")
+_G.hl.dispatch = function(cmd) run[cmd.type](cmd.target) end
+_G.hl.get_active_window = function() return world.active end
+_G.hl.get_window = lookup
+_G.hl.get_windows = function() return world.windows end
+_G.hl.timer = function(fn) table.insert(world.timers, fn) end
+
+local function settle()
+    for _ = 1, 20 do
+        if #world.timers == 0 then break end
+        local due = world.timers
+        world.timers = {}
+        for _, fn in ipairs(due) do fn() end
+    end
+    assert_eq(#world.timers, 0, "group sync must settle")
+    assert_eq(world.errors[1], nil, "group sync must not hit an error")
+end
+
+local function open(address, ws)
+    local w = {
+        address = address, stable_id = "id" .. address, workspace = { id = ws },
+        floating = false, at = { x = 0, y = 0 }, size = { x = 1000, y = 800 },
+    }
+    table.insert(world.windows, w)
+    recalc(ws)
+    set_active(w)
+    settle()
+    return w
+end
+
+local function message(ws, msg)
+    local c = recalc(ws)
+    local err = registered_layout.layout_msg(c, msg)
+    assert_eq(err, nil, msg)
+    recalc(ws)
+    settle()
+end
+
+local function members(w)
+    if not w.group then return "none" end
+    local out = {}
+    for _, m in ipairs(w.group.members) do out[#out + 1] = m.address end
+    return table.concat(out, ",")
+end
+
+local ga = open("0xa1", 20)
+assert_eq(ga.group, nil, "a lone window needs no group")
+local gb = open("0xa2", 20)
+local gc = open("0xa3", 20)
+assert_eq(members(gc), "0xa1,0xa2,0xa3", "stacked windows share one group in window order")
+assert_eq(gc.group.current, gc, "the new window is the one shown")
+assert_eq(world.active, gc, "grouping keeps the new window focused")
+
+-- An activated hidden member is shown in place, inside its own monitor.
+set_active(ga)
+settle()
+recalc(20)
+assert_eq(world.placed["0xa1"].y, 0, "an activated member is shown in place")
+assert_eq(members(ga), "0xa1,0xa2,0xa3", "activation keeps the group order")
+
+-- Split takes the pinned window out, unsplit puts it back where it was.
+set_active(gb)
+settle()
+message(20, "split")
+assert_eq(gb.group, nil, "the pinned window leaves the group")
+assert_eq(members(ga), "0xa1,0xa3", "the stack keeps its group")
+recalc(20)
+assert_eq(world.placed["0xa2"].x, 500, "pinned window fills the right pane")
+assert_eq(world.placed["0xa1"].w, 500, "stack fills the left pane")
+message(20, "unsplit")
+assert_eq(members(gb), "0xa1,0xa2,0xa3", "unsplit restores the group order")
+
+-- Reordering is invisible: same shown window, same focus, no focus events.
+for _, shown_window in ipairs({ ga, gb, gc }) do
+    for _, order in ipairs({ "3,1,2", "2,3,1", "1,2,3" }) do
+        set_active(shown_window)
+        settle()
+        local ids, want = {}, {}
+        for i in order:gmatch("%d") do
+            ids[#ids + 1], want[#want + 1] = "id0xa" .. i, "0xa" .. i
+        end
+        splitstack._state[20].order = ids
+        world.focus_log = {}
+        recalc(20)
+        settle()
+        assert_eq(members(ga), table.concat(want, ","), "group follows the window order")
+        assert_eq(ga.group.current, shown_window, "reordering keeps the shown window")
+        assert_eq(world.active, shown_window, "reordering keeps focus")
+        assert_eq(#world.focus_log, 0, "reordering must not move focus even briefly")
+    end
+end
+
+-- A sync while another monitor has focus must not steal it.
+local other = open("0xb1", 21)
+splitstack._state[20].order = { "id0xa2", "id0xa1", "id0xa3" }
+world.focus_log = {}
+recalc(20)
+settle()
+assert_eq(members(ga), "0xa2,0xa1,0xa3", "an unfocused workspace is reordered too")
+assert_eq(world.active, other, "reordering an unfocused workspace keeps focus")
+assert_eq(#world.focus_log, 0, "no focus change on the other workspace")
+splitstack.set_visible(20, "0xa1")
+assert_eq(ga.group.current, ga, "set_visible shows the window right away")
+assert_eq(world.active, other, "set_visible alone does not take focus")
+
+-- A locked group would refuse new windows.
+set_active(ga)
+settle()
+ga.group.locked = true
+local gd = open("0xa4", 20)
+assert_eq(members(gd), "0xa2,0xa1,0xa3,0xa4", "a new window joins a locked group")
+assert_eq(gd.group.locked, false, "the stack's group never stays locked")
+
+-- auto_group adds a window without a new layout target; focus reveals it.
+local ge = { address = "0xa5", stable_id = "id0xa5", workspace = { id = 20 }, floating = false }
+table.insert(world.windows, ge)
+table.insert(gd.group.members, 5, ge)
+gd.group.size, ge.group = 5, gd.group
+set_active(ge)
+settle()
+assert_eq(splitstack._state[20].top, "id0xa5", "an auto-grouped window is adopted")
+assert_eq(members(ge), "0xa2,0xa1,0xa3,0xa4,0xa5", "an auto-grouped window goes last")
+
+-- Clicks go to the shown member, not to a hidden one in the same place.
+ge.at, ge.size = ga.at, ga.size
+_G.hl.get_cursor_pos = function() return { x = 10, y = 10 } end
+_G.hl.get_monitor_at_cursor = function() return { active_workspace = { id = 20 } } end
+world.active = nil
+executed_commands = {}
+splitstack._on_tray_click()
+assert(executed_commands[1] and executed_commands[1]:find("trayClickOff 0xa5", 1, true), "click selects the shown member")
+
+splitstack.ungroup("0xa1")
+assert_eq(ga.group, nil, "ungroup takes one window out")
+assert_eq(members(ge), "0xa2,0xa3,0xa4,0xa5", "ungroup leaves the rest grouped")
+settle()
 
 print("All splitstack layout tests passed successfully!")

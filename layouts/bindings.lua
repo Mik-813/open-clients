@@ -31,6 +31,15 @@ local workspaces = o.workspaces or {
   end,
 }
 
+-- Moving one member of a hyprland group moves the whole group, so take the
+-- active window out of its stack first.
+local function move_single(dispatcher)
+  return function()
+    require("splitstack").ungroup()
+    hl.dispatch(dispatcher)
+  end
+end
+
 for slot = 1, 10 do
   local number = slot % 10
 
@@ -41,8 +50,8 @@ for slot = 1, 10 do
   hl.unbind("SUPER + CTRL + " .. key)
 
   o.bind("SUPER + CTRL + " .. key, "Switch to workspace " .. slot, workspaces.focus(slot))
-  o.bind("SUPER + CTRL + SHIFT + " .. key, "Move window to workspace " .. slot, workspaces.move_window(slot))
-  o.bind("SUPER + CTRL + SHIFT + ALT + " .. key, "Move window silently to workspace " .. slot, workspaces.move_window(slot, false))
+  o.bind("SUPER + CTRL + SHIFT + " .. key, "Move window to workspace " .. slot, move_single(workspaces.move_window(slot)))
+  o.bind("SUPER + CTRL + SHIFT + ALT + " .. key, "Move window silently to workspace " .. slot, move_single(workspaces.move_window(slot, false)))
 
   hl.unbind("SUPER + " .. number)
 
@@ -78,6 +87,7 @@ local function move_to_monitor(dir)
     if not (window and target and target.active_workspace) then return end
     if current and target.name == current.name then return end
     if window.workspace and window.workspace.id and window.workspace.id < 0 then return end
+    require("splitstack").ungroup(window.address)
     hl.dispatch(hl.dsp.window.move({
       workspace = tostring(target.active_workspace.id),
       follow = true,

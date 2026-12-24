@@ -15,17 +15,9 @@ local M = {}
 
 local cfg = {
     ratio = 0.5,  -- width of the LEFT pane when split (0.1 .. 0.9)
-    -- Hyprland hit-tests overlapping tiled windows bottom-most first, so stacked
-    -- windows that share one box make the mouse pick (and raise) the wrong one.
-    -- With park = true only the visible window of each pane occupies it; the rest
-    -- are moved off-screen. Set park = false to get the old overlapping behaviour.
-    park  = true,
 }
 
--- Parked windows go straight below their own monitor: Hyprland assigns a
--- window to the nearest monitor, so parking left of x=0 made focusing one
--- move monitor focus to the leftmost output. X11 coordinates are int16, so
--- keep it comfortably inside +-32767.
+-- Where the stack goes while the desktop is shown.
 local PARK_OFFSET = 24000
 
 function M.setup(user)
@@ -41,9 +33,9 @@ end
 --   split = bool,
 --   right = id|nil,   window in the right pane (only while split)
 --   top   = id|nil,   window currently visible in the left pane / monocle
---   order = {ids},    window order = the taskbar's focus history, most recent
---                     first (pushed via the "history" message)
---   mru   = {ids},    most recently focused first
+--   order = {ids},    window order, also the order of the stack's group
+--   mru   = {ids},    most recently focused first (the taskbar pushes its focus
+--                     history via the "history" message)
 --   addr  = {addr=id}, address -> id, rebuilt on every refresh
 --   set   = {id=true},
 --   ratio = number|nil
@@ -75,6 +67,15 @@ local function addr_for_id(st, id)
 end
 
 local function target_id(t) return win_id(t.window) end
+
+-- A group is a single layout target whose window is the current member, so the
+-- other members are only reachable through the group itself.
+local function members_of(w)
+    if not w then return {} end
+    local ok, members = pcall(function() return w.group and w.group.members end)
+    if ok and type(members) == "table" and #members > 0 then return members end
+    return { w }
+end
 
 local function index_of(list, id)
     for i, v in ipairs(list) do
@@ -121,17 +122,6 @@ local function focus(target)
     end
 end
 
--- Tiled windows in the same pane overlap; focus normally raises, but after a
--- swap the window that moved into the stack may not be focused, so raise it.
-local function raise(target)
-    if cfg.park then return end -- nothing overlaps when parking
-    if target and target.window then
-        pcall(function()
-            hl.dispatch(hl.dsp.window.alter_zorder({ mode = "top", window = target.window }))
-        end)
-    end
-end
-
 local function sync_pinned()
     local t = {}
     for key, st in pairs(S) do
@@ -156,11 +146,13 @@ end
 ---------------------------------------------------------------------------
 -- Reconcile state with the live target list, auto-resolve the split.
 ---------------------------------------------------------------------------
-local function refresh(ctx, st, aid, sync_active_top)
+local function refresh(ctx, st, aid)
     local present = {}
     for _, t in ipairs(ctx.targets) do
-        local id = target_id(t)
-        if id ~= nil then present[id] = t end
+        for _, w in ipairs(members_of(t.window)) do
+            local id = win_id(w)
+            if id ~= nil then present[id] = { window = w, target = t } end
+        end
     end
 
     -- prune closed windows
@@ -187,12 +179,14 @@ local function refresh(ctx, st, aid, sync_active_top)
     -- register new windows (they are about to receive focus)
     local fresh = {}
     for _, t in ipairs(ctx.targets) do
-        local id = target_id(t)
-        if id ~= nil and not st.set[id] then
-            st.set[id] = true
-            st.order[#st.order + 1] = id
-            touch(st, id)
-            fresh[#fresh + 1] = id
+        for _, w in ipairs(members_of(t.window)) do
+            local id = win_id(w)
+            if id ~= nil and not st.set[id] then
+                st.set[id] = true
+                st.order[#st.order + 1] = id
+                touch(st, id)
+                fresh[#fresh + 1] = id
+            end
         end
     end
 
@@ -227,11 +221,9 @@ local function refresh(ctx, st, aid, sync_active_top)
         for i = #fresh, 1, -1 do
             if in_stack(fresh[i]) then st.top = fresh[i]; break end
         end
-    elseif sync_active_top and trust_active and in_stack(aid) then
-        -- Only command handlers should derive the visible stack member from
-        -- get_active_window(). During ordinary relayouts that value can lag or
-        -- refer to keyboard focus rather than the window the pointer selected.
-        -- The window.active event handler is authoritative for focus changes.
+    elseif trust_active and in_stack(aid) then
+        -- Only command handlers pass `aid`: during ordinary relayouts the active
+        -- window can lag, and window.active is authoritative for focus changes.
         st.top = aid
     end
     if st.top == nil or not present[st.top] or not in_stack(st.top) then
@@ -239,6 +231,131 @@ local function refresh(ctx, st, aid, sync_active_top)
     end
 
     return present
+end
+
+---------------------------------------------------------------------------
+-- Grouping. Each pane's stack is one Hyprland group: a single tile whose
+-- inactive members are hidden and take no input. Changing a group recalculates
+-- the layout synchronously, so it always happens outside layout callbacks, and
+-- `syncing` keeps those half-done passes from touching the state.
+---------------------------------------------------------------------------
+local syncing = false
+
+local function same(a, b) return a ~= nil and b ~= nil and win_id(a) == win_id(b) end
+
+local function live_window(key, st, id)
+    local addr = addr_for_id(st, id)
+    local w = addr and hl.get_window and hl.get_window("address:" .. addr)
+    if w and not w.floating and w.workspace and w.workspace.id == key then return w end
+end
+
+-- The stack's windows in order, the one to show, and the pinned window.
+local function stack_windows(key, st)
+    local wins, top = {}, nil
+    for _, id in ipairs(st.order) do
+        local w = not (st.split and id == st.right) and live_window(key, st, id)
+        if w then
+            wins[#wins + 1] = w
+            if id == st.top then top = w end
+        end
+    end
+    local right = st.split and st.right and live_window(key, st, st.right) or nil
+    return wins, top or wins[1], right
+end
+
+local function in_order(group, wins)
+    if not group or group.size ~= #wins then return false end
+    for i, m in ipairs(group.members) do
+        if not same(m, wins[i]) then return false end
+    end
+    return true
+end
+
+local function grouped_as_wanted(key, st)
+    local wins, top, right = stack_windows(key, st)
+    if right and right.group then return false end
+    if #wins < 2 then return true end
+    return in_order(top.group, wins) and same(top.group.current, top)
+end
+
+local function ungroup(w)
+    if w and w.group then w.group:remove(w) end
+end
+
+local function build_group(wins, top)
+    local others, group = {}, nil
+    for _, w in ipairs(wins) do
+        if not same(w, top) then
+            others[#others + 1] = w
+            group = group or w.group
+        end
+    end
+    -- group:add() shows the added window and takes focus along if the shown one
+    -- had it. With the visible window out of the group nothing else can receive
+    -- focus, and adding it back last makes it the shown one again.
+    ungroup(top)
+    if not group then
+        hl.dispatch(hl.dsp.group.toggle({ window = "address:" .. others[1].address }))
+        group = others[1].group
+    end
+    if not group then return end
+    if group.locked then
+        hl.dispatch(hl.dsp.group.lock({ action = "off", window = "address:" .. group.current.address }))
+    end
+    local function put(w, i)
+        if same(group.members[i], w) then return end
+        ungroup(w)
+        group:add(w, math.min(i, group.size + 1))
+    end
+    for i, w in ipairs(others) do put(w, i) end
+    for i, w in ipairs(wins) do
+        if same(w, top) then put(w, i) end
+    end
+end
+
+local function sync_group(key)
+    local st = S[key]
+    if not st or syncing then return end
+    syncing = true
+    pcall(function()
+        local wins, top, right = stack_windows(key, st)
+        ungroup(right)
+        if #wins < 2 then return end
+        if not in_order(top.group, wins) then
+            build_group(wins, top)
+        elseif not same(top.group.current, top) then
+            for i, w in ipairs(wins) do
+                if same(w, top) then
+                    hl.dispatch(hl.dsp.group.active({ index = i, window = "address:" .. top.address }))
+                end
+            end
+        end
+    end)
+    syncing = false
+end
+
+local BUILTIN = { dwindle = true, master = true, monocle = true, scrolling = true }
+
+-- False once the workspace has clearly been switched to another layout.
+local function layout_is_ours(key)
+    if not hl.get_workspace then return true end
+    local ok, ws = pcall(hl.get_workspace, key)
+    if not ok or not ws then return false end
+    local okl, tl = pcall(function() return ws.tiled_layout end)
+    if not okl or type(tl) ~= "string" or tl == "" then return true end
+    if tl:find("splitstack", 1, true) then return true end
+    return not (BUILTIN[tl] or tl:sub(1, 4) == "lua:")
+end
+
+-- Special workspaces (negative ids, e.g. the tray) hold unrelated windows.
+local pending = {}
+local function request_group_sync(key)
+    if key < 1 or pending[key] or syncing or not hl.timer then return end
+    pending[key] = true
+    hl.timer(function()
+        pending[key] = nil
+        if layout_is_ours(key) then sync_group(key) else S[key] = nil end
+    end, { timeout = 1, type = "oneshot" })
 end
 
 ---------------------------------------------------------------------------
@@ -251,33 +368,18 @@ local function place_all(ctx, st)
     local lw = math.floor(a.w * (st.ratio or cfg.ratio) + 0.5)
     for _, t in ipairs(ctx.targets) do
         local id = target_id(t)
-        local in_right = st.split and id ~= nil and id == st.right
+        local in_right = st.split and id ~= nil and id == st.right and not t.window.group
 
         -- Selected taskbar slot is empty: park everything so the desktop shows,
         -- except the pinned window, which keeps its right pane.
-        if st.hidden_all and in_right then
+        if in_right then
             t:place(box(a.x + lw, a.y, a.w - lw, a.h))
         elseif st.hidden_all then
             t:place(box(a.x, a.y + PARK_OFFSET, a.w, a.h))
+        elseif st.split then
+            t:place(box(a.x, a.y, lw, a.h))
         else
-        local pane
-        if not st.split then
-            pane = box(a.x, a.y, a.w, a.h)           -- monocle: whole area
-        elseif in_right then
-            pane = box(a.x + lw, a.y, a.w - lw, a.h) -- right pane
-        else
-            pane = box(a.x, a.y, lw, a.h)            -- left pane (stack)
-        end
-
-        -- Only one window per pane is visible. The others are parked off-screen
-        -- (same size, so apps are not resized) so the pointer can't land on them.
-        local hidden = cfg.park and st.top ~= nil and id ~= nil
-            and not in_right and id ~= st.top
-        if hidden then
-            t:place(box(pane.x, pane.y + PARK_OFFSET, pane.w, pane.h))
-        else
-            t:place(pane)
-        end
+            t:place(box(a.x, a.y, a.w, a.h))
         end
     end
 end
@@ -287,8 +389,8 @@ end
 ---------------------------------------------------------------------------
 
 -- "history <ws> <addr>...": the taskbar's focus history, most recent first.
--- It becomes both the window order and the MRU used to pick the window shown
--- after the visible one closes. Unknown windows keep their relative order.
+-- It becomes the MRU used to pick the window shown after the visible one
+-- closes. Unknown windows keep their relative order.
 local function set_history(arg)
     local words = {}
     for w in arg:gmatch("%S+") do words[#words + 1] = w end
@@ -304,11 +406,9 @@ local function set_history(arg)
     end
     for _, a in ipairs(words) do add(st.addr and st.addr[a:lower()]) end
     for _, id in ipairs(st.mru) do add(id) end
-    for _, id in ipairs(st.order) do add(id) end
-    local order = {}
-    for i, id in ipairs(ids) do order[i] = id end
-    st.mru, st.order = ids, order
+    st.mru = ids
 end
+
 local function on_message(ctx, msg)
     local head, rest = tostring(msg):match("^%s*(%S+)%s*(.-)%s*$")
     if head == "history" then return set_history(rest) end
@@ -318,10 +418,7 @@ local function on_message(ctx, msg)
     local aid = active_id(ctx)
     local cmd, arg = tostring(msg):match("^%s*(%S+)%s*(.-)%s*$")
 
-    -- A deferred "refresh" is requested by window.active. Do not then
-    -- overwrite the event's window choice with a possibly stale active id.
-    local sync_active_top = cmd ~= "refresh"
-    local present = refresh(ctx, st, sync_active_top and aid or nil, sync_active_top)
+    local present = refresh(ctx, st, aid)
 
     if cmd == "toggle" then
         cmd = st.split and "unsplit" or "split"
@@ -339,15 +436,8 @@ local function on_message(ctx, msg)
             if present[st.right] and present[st.right].window then
                 st.right_address = present[st.right].window.address
             end
-            -- focus the first stack window instead of keeping focus on the pinned one
-            local first_in_stack = nil
-            for _, id in ipairs(st.order) do
-                if id ~= st.right then
-                    first_in_stack = id
-                    break
-                end
-            end
-            st.top = first_in_stack or first_mru(st, function(id) return id ~= st.right end)
+            -- focus the last used stack window instead of keeping focus on the pinned one
+            st.top = first_mru(st, function(id) return id ~= st.right end)
             focus(present[st.top])
             sync_pinned()
             local stack_addr = (present[st.top] and present[st.top].window and present[st.top].window.address) or (type(st.top) == "string" and st.top)
@@ -370,7 +460,6 @@ local function on_message(ctx, msg)
             st.split, st.right, st.right_address = false, nil, nil
             -- the focused window is the one that should stay visible
             if aid ~= nil and present[aid] then st.top = aid end
-            raise(present[st.top])
             sync_pinned()
             local addr = (present[st.top] and present[st.top].window and present[st.top].window.address) or (type(st.top) == "string" and st.top)
             if addr then
@@ -389,7 +478,6 @@ local function on_message(ctx, msg)
         local step = (cmd == "cyclenext") and 1 or -1
         local nxt = ring[((i - 1 + step) % #ring) + 1]
         st.top = nxt
-        raise(present[nxt])
         focus(present[nxt])
         local addr = (present[nxt] and present[nxt].window and present[nxt].window.address) or (type(nxt) == "string" and nxt)
         if addr then
@@ -431,10 +519,6 @@ local function on_message(ctx, msg)
             st.hidden_all = false
         end
 
-    elseif cmd == "refresh" then
-        -- nothing to do: refresh() above already synced state; Hyprland
-        -- recalculates after this callback. Used by the focus watcher below.
-
     else
         return "splitstack: unknown message '" .. tostring(msg) .. "'"
     end
@@ -459,57 +543,38 @@ hl.layout.register("splitstack", {
         -- Keep the visible member selected by window.active. Sampling the
         -- active window here can be stale during pointer/click focus changes
         -- and rotate the monocle stack by one window.
-        refresh(ctx, st, nil, false)
+        if not syncing then
+            refresh(ctx, st, nil)
+            if not grouped_as_wanted(key, st) then request_group_sync(key) end
+        end
         place_all(ctx, st)
     end,
     layout_msg = on_message,
 })
 
--- Placement depends on which window is visible, so when focus lands on a stack
--- window that is currently parked (alt-tab via a native dispatcher, a window
--- asking for attention, ...) bring it into the pane by asking for a relayout.
-local BUILTIN = { dwindle = true, master = true, monocle = true, scrolling = true }
-
--- False once the workspace has clearly been switched to another layout.
-local function layout_is_ours(key)
-    if not hl.get_workspace then return true end
-    local ok, ws = pcall(hl.get_workspace, key)
-    if not ok or not ws then return false end
-    local okl, tl = pcall(function() return ws.tiled_layout end)
-    if not okl or type(tl) ~= "string" or tl == "" then return true end
-    if tl:find("splitstack", 1, true) then return true end
-    return not (BUILTIN[tl] or tl:sub(1, 4) == "lua:")
-end
-
-local pending = {}
-local function request_relayout(key)
-    if pending[key] or not hl.timer then return end
-    pending[key] = true
-    -- deferred so we never re-enter the compositor from inside its focus event
-    hl.timer(function()
-        pending[key] = nil
-        pcall(function()
-            if not layout_is_ours(key) then S[key] = nil; return end
-            local aw = hl.get_active_workspace and hl.get_active_workspace()
-            if aw and aw.id == key then
-                hl.dispatch(hl.dsp.layout("refresh"))
-            end
-        end)
-    end, { timeout = 1, type = "oneshot" })
+-- A window that joins the focused group on its own gives the layout no new
+-- target, so its first focus event is what makes it known here.
+local function adopt(w, id)
+    local st = w.workspace and S[w.workspace.id]
+    if not st or w.floating or st.set[id] or not w.address then return end
+    st.set[id] = true
+    st.order[#st.order + 1] = id
+    st.addr[tostring(w.address):lower()] = id
+    st.id_to_addr[id] = tostring(w.address)
+    st.hidden_all = false
 end
 
 hl.on("window.active", function(w)
+    if syncing then return end
     pcall(function()
         local id = win_id(w)
         if id == nil then return end
+        adopt(w, id)
         for key, st in pairs(S) do
             if st.set[id] then
                 touch(st, id)
-                local in_stack = not (st.split and id == st.right)
-                if in_stack and st.top ~= id then
-                    st.top = id
-                    request_relayout(key)
-                end
+                if not (st.split and id == st.right) then st.top = id end
+                request_group_sync(key)
             end
         end
     end)
@@ -606,7 +671,10 @@ hl.on("window.close", function(w)
                     hl.dispatch(hl.dsp.focus({ window = "address:" .. nxt_addr }))
                 end
             end
+        elseif is_top then
+            st.top = first_mru(st, function(c) return not (st.split and c == st.right) end)
         end
+        request_group_sync(target_key)
     end)
 end)
 
@@ -624,6 +692,7 @@ function M.set_visible(ws, arg)
         st.hidden_all = false
         local id = st.addr and st.addr[arg]
         if id ~= nil and not (st.split and id == st.right) then st.top = id end
+        sync_group(tonumber(ws))
     end
     -- setprop recalculates every monitor's active workspace, including this one.
     local addr = nil
@@ -633,6 +702,17 @@ function M.set_visible(ws, arg)
             hl.dispatch(hl.dsp.window.set_prop({ prop = "xray", value = "unset", window = "address:" .. addr }))
         end)
     end
+end
+
+---------------------------------------------------------------------------
+-- Moving a grouped window to another workspace moves its whole group, so call
+-- this right before moving a single window. Defaults to the active window.
+---------------------------------------------------------------------------
+function M.ungroup(address)
+    pcall(function()
+        if address then ungroup(hl.get_window("address:" .. address))
+        else ungroup(hl.get_active_window()) end
+    end)
 end
 
 ---------------------------------------------------------------------------
@@ -666,6 +746,7 @@ local function window_at_cursor()
     end
     local function eligible(w)
         if not w or w.hidden or w.mapped == false then return false end
+        if w.group and not same(w.group.current, w) then return false end
         local ws = w.workspace and w.workspace.id
         if mon and not visible[ws] then return false end
         return window_contains(w, cx, cy)
