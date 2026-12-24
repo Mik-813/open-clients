@@ -132,7 +132,7 @@ reload); with animations off, every transition is instant.
 | Shortcut | In Overlay mode |
 | --- | --- |
 | `SUPER + J/K`, `SUPER + SHIFT + J/K`, `SUPER + Tab`, `SUPER + SHIFT + Tab` | shows the slots |
-| `SUPER + H/L` | shows the tray |
+| `SUPER + [ / ]` | shows the tray |
 | `SUPER + \` | shows the tray until its menu closes |
 | `SUPER + 1-9`, `SUPER + SHIFT + 0-9`, `SUPER + W` | shows nothing |
 
@@ -184,7 +184,8 @@ is selected.
 
 Keys (`~/.config/hypr/bindings.lua`):
 
-- `SUPER + H` / `SUPER + L` - select the previous / next tray program
+- `SUPER + H` / `SUPER + L` - focus the previous / next monitor
+- `SUPER + [` / `SUPER + ]` - select the previous / next tray program
   (wraps; does not auto-open tray menus).
 - `SUPER + \` - act on the selected (or last-selected) tray program: open/close
   its menu, activate menu-less apps directly, or restore a parked window into a
@@ -211,7 +212,7 @@ Omarchy's own `SUPER + arrows`, `SUPER + SHIFT + arrows`, `SUPER + X` and
 `SUPER + ALT + Left/Right` are left alone; the plugin unbinds Omarchy's
 `SUPER + J/K/L` (toggle split, keybindings help, layout cycler) to use them.
 
-Selecting a tray entry with `SUPER + H` / `SUPER + L`:
+Selecting a tray entry with `SUPER + [` / `SUPER + ]`:
 
 - Tray apps are highlighted without opening their menu; press `SUPER + \` to
   open the menu (or activate menu-less apps).
@@ -223,8 +224,8 @@ Selecting a tray entry with `SUPER + H` / `SUPER + L`:
 
 While a tray menu is open the shell switches Hyprland to the `tray-menu`
 submap (and back to the default when the menu closes, whether by keys,
-activation, an outside click or stepping with `SUPER + H` / `SUPER + L`).
-Tray and slot/taskbar keys (`SUPER + H/L`, `SUPER + \`, `SUPER + Tab`,
+activation, an outside click or stepping with `SUPER + [` / `SUPER + ]`).
+Tray and slot/taskbar keys (`SUPER + [ / ]`, `SUPER + \`, `SUPER + Tab`,
 `SUPER + 1-9`, `SUPER + J/K`, `SUPER + .`, `SUPER + ,`) stay bound in it:
 
 - `Down/J`, `Up/K` - move the highlight (skips separators and disabled rows,
