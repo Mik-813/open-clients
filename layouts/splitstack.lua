@@ -202,6 +202,53 @@ end
 -- layout knows a window.
 local slot_order = {}
 
+-- The pinned window carries a tag, and a window rule on that tag colors its
+-- border.
+local SPLIT_TAG = "splitstack-split"
+
+local function has_split_tag(w)
+    if type(w.tags) ~= "table" then return false end
+    for _, tag in ipairs(w.tags) do
+        if tag == SPLIT_TAG then return true end
+    end
+    return false
+end
+
+-- A config reload (e.g. a theme change) forgets the state, but tags outlive it:
+-- windows already tagged when this file loads were pinned before the reload.
+local pinned_before = {}
+pcall(function()
+    for _, w in ipairs(hl.get_windows()) do
+        local id = win_id(w)
+        if id ~= nil and has_split_tag(w) then pinned_before[id] = true end
+    end
+end)
+
+-- After a reload Hyprland hands the windows back one at a time, so the split
+-- can only be restored once a second window is known.
+local function restore_split(key, st, present)
+    if st.split or next(pinned_before) == nil then return end
+    for id in pairs(pinned_before) do
+        local w = present[id] and present[id].window
+        if w and has_split_tag(w) and not w.group then
+            -- With the desktop shown, the rest of the stack is on the hidden workspace.
+            recover_hidden(key)
+            for _, other in ipairs(st.order) do
+                local hidden = not present[other] and hidden_window(key, st, other)
+                if hidden then
+                    present[other] = { window = hidden }
+                    st.hidden_all = true
+                end
+            end
+            if #st.order >= 2 then
+                st.split, st.right = true, id
+                pinned_before[id] = nil
+            end
+            return
+        end
+    end
+end
+
 ---------------------------------------------------------------------------
 -- Reconcile state with the live target list, auto-resolve the split.
 ---------------------------------------------------------------------------
@@ -268,6 +315,7 @@ local function refresh(ctx, st, aid, key)
     -- Fewer than two windows: the split always resolves.
     local had_split = st.split
     local old_addr = st.right_address
+    restore_split(key, st, present)
     if #st.order < 2 then
         st.split, st.right, st.right_address = false, nil, nil
     elseif st.split and (st.right == nil or not present[st.right]) then
@@ -286,7 +334,9 @@ local function refresh(ctx, st, aid, key)
     -- which window is visible in the left pane / monocle
     if #fresh > 0 then
         for i = #fresh, 1, -1 do
-            if in_stack(fresh[i]) then st.top = fresh[i]; break end
+            -- A whole group can arrive at once: keep showing its current member.
+            local shown = target_id(present[fresh[i]].target)
+            if in_stack(shown) then st.top = shown; break end
         end
     elseif trust_active and in_stack(aid) then
         -- Only command handlers pass `aid`: during ordinary relayouts the active
@@ -337,21 +387,8 @@ local function in_order(group, wins)
     return true
 end
 
--- The pinned window carries a tag, and a window rule on that tag colors its
--- border. Tags outlive a config reload, so any tagged window that is not pinned
--- (anymore) counts as stale.
-local SPLIT_TAG = "splitstack-split"
-
-local function has_split_tag(w)
-    if type(w.tags) ~= "table" then return false end
-    for _, tag in ipairs(w.tags) do
-        if tag == SPLIT_TAG then return true end
-    end
-    return false
-end
-
 -- Windows whose tag is wrong: untagged pinned window of workspace `key`, or
--- stale tags anywhere.
+-- stale tags anywhere, except on workspaces that may still restore their split.
 local function wrongly_tagged(key)
     local out = {}
     if not hl.get_windows or not hl.dsp.window.tag then return out end
@@ -362,7 +399,8 @@ local function wrongly_tagged(key)
     for _, w in ipairs(hl.get_windows()) do
         local id = win_id(w)
         local tagged = has_split_tag(w)
-        if tagged and not (id ~= nil and pinned[id]) then
+        local waiting = id ~= nil and pinned_before[id] and w.workspace and w.workspace.id ~= key
+        if tagged and not waiting and not (id ~= nil and pinned[id]) then
             out[#out + 1] = { window = w, want = false }
         elseif not tagged and id ~= nil and S[key] and S[key].split and id == S[key].right then
             out[#out + 1] = { window = w, want = true }
@@ -374,6 +412,11 @@ end
 local function sync_split_tags(key, want)
     for _, t in ipairs(wrongly_tagged(key)) do
         if t.want == want then
+            local id = win_id(t.window)
+            if id ~= nil and pinned_before[id] then
+                pinned_before[id] = nil
+                sync_pinned()
+            end
             hl.dispatch(hl.dsp.window.tag({
                 tag = (want and "+" or "-") .. SPLIT_TAG, window = "address:" .. t.window.address,
             }))

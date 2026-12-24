@@ -271,7 +271,7 @@ local function fail(msg)
     error(msg)
 end
 
-local function recalc(ws)
+local function recalc_targets(ws)
     local targets, seen = {}, {}
     for _, w in ipairs(world.windows) do
         if w.workspace.id == ws and not w.floating and not (w.group and seen[w.group]) then
@@ -282,6 +282,11 @@ local function recalc(ws)
             }
         end
     end
+    return targets
+end
+
+local function recalc(ws)
+    local targets = recalc_targets(ws)
     world.placed = {}
     local c = { targets = targets, area = { x = 0, y = 0, w = 1000, h = 800 } }
     registered_layout.recalculate(c)
@@ -671,12 +676,67 @@ message(25, "unsplit")
 assert_eq(tagged(), "", "unsplit removes the tag")
 assert_eq(members(fa), "0xf1,0xf2", "unsplit groups the windows again")
 
-fb.tags = { "splitstack-split" }
-set_active(fb)
-splitstack._state[25] = nil -- what a config reload leaves behind
-recalc(25)
+-- 9. A config reload (a theme change) loads the layout from scratch and hands the
+-- windows back one target at a time. The split must survive it.
+local function reload(workspaces)
+    for name in pairs(event_handlers) do event_handlers[name] = nil end
+    world.timers = {}
+    splitstack = dofile("layouts/splitstack.lua")
+    for _, ws in ipairs(workspaces) do
+        local all = recalc_targets(ws)
+        for n = 1, #all do
+            registered_layout.recalculate({
+                targets = { table.unpack(all, 1, n) }, area = { x = 0, y = 0, w = 1000, h = 800 },
+            })
+        end
+    end
+    settle()
+    for _, ws in ipairs(workspaces) do recalc(ws) end
+end
+
+local fc = open("0xf3", 25)
+local ha = open("0x261", 26)
+local hb = open("0x262", 26)
+message(26, "split")
+for _, pinned in ipairs({ fa, fc }) do -- the split window arrives first, then last
+    set_active(pinned)
+    settle()
+    message(25, "split")
+    set_active(fb)
+    settle()
+    local stack = members(fb)
+    for _, workspaces in ipairs({ { 25, 26 }, { 26, 25 } }) do
+        reload(workspaces)
+        assert_eq(splitstack._state[25].right, pinned.stable_id, "a reload keeps the split")
+        assert_eq(splitstack._state[26].right, hb.stable_id, "a reload keeps every workspace's split")
+        assert_eq(members(fb), stack, "a reload keeps the stack")
+        assert_eq(fb.group.current, fb, "a reload keeps the shown stack window")
+        assert_eq(world.active, fb, "a reload keeps the focus")
+        assert_eq(#pinned.tags + #hb.tags, 2, "a reload keeps the tags")
+    end
+    message(25, "unsplit")
+    recalc(25)
+    settle()
+    assert_eq(splitstack._state[25].split, false, "a restored split can be undone")
+    assert_eq(#pinned.tags, 0, "undoing a restored split removes the tag")
+end
+
+-- With the desktop shown, the stack is still hidden after the reload.
+splitstack.set_visible(26, "none")
 settle()
-assert_eq(tagged(), "", "a tag left over from before a config reload is removed")
+reload({ 26 })
+assert_eq(splitstack._state[26].right, hb.stable_id, "a reload keeps the split while the desktop is shown")
+assert_eq(ha.workspace.name, "special:splitstack-26", "a reload keeps the stack hidden")
+splitstack.set_visible(26, "0x261")
+settle()
+assert_eq(ha.workspace.id, 26, "the hidden stack comes back after a reload")
+
+local lone = open("0x271", 27)
+lone.tags = { "splitstack-split" }
+reload({ 27 })
+assert_eq(#lone.tags, 0, "a lone window loses a leftover tag")
+open("0x272", 27)
+assert_eq(splitstack._state[27].split, false, "a removed leftover tag never splits later")
 
 local rules = {}
 _G.hl.window_rule = function(rule) rules[#rules + 1] = rule end
