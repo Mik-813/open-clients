@@ -12,6 +12,7 @@ import "lib/ClientIcons.js" as ClientIcons
 import "lib/FocusHistory.js" as FocusHistory
 import "lib/PlayerSource.js" as PlayerSource
 import "lib/SnowState.js" as SnowState
+import "lib/SplitColor.js" as SplitColor
 import "lib/TaskbarMode.js" as TaskbarMode
 import "components" as Components
 
@@ -55,7 +56,12 @@ Item {
   signal trayActivateRequested(int ws, int index)
   // Hyprland submap (defined in bindings.lua) active while a tray menu is open.
   readonly property string trayMenuSubmap: "tray-menu"
-  readonly property color yellowColor: "#e0af68"
+  // Marks the split window: its slot, and its border through splitstack.
+  readonly property color splitColor: {
+    var c = SplitColor.opposite(Color.accent)
+    return Qt.rgba(c.r, c.g, c.b, 1)
+  }
+  onSplitColorChanged: splitColorTimer.restart()
   // Sidebar background = theme bar color + a black layer at dimOpacity on top.
   // sidebarBackground is the flattened equivalent for parts that blend into it.
   // Scales with theme brightness: light themes get a faint dim, dark themes a stronger one.
@@ -765,8 +771,11 @@ Item {
     return "closed"
   }
 
+  // Moving a grouped window moves its whole group, so ungroup it first.
   function trayCommand(address) {
-    return "hl.dsp.window.move({ workspace = '" + trayWorkspaceName + "', follow = false, window = 'address:" + normalizeAddress(address) + "' })"
+    var target = normalizeAddress(address)
+    return "function() require('splitstack').ungroup('" + target + "'); hl.dispatch(hl.dsp.window.move({ workspace = '"
+      + trayWorkspaceName + "', follow = false, window = 'address:" + target + "' })) end"
   }
 
   function sendToTray(client) {
@@ -813,7 +822,7 @@ Item {
     var active = activeClientFor(ws)
     if (active) return sendToTray(active) ? "ok" : "client unavailable"
     Quickshell.execDetached(["hyprctl", "dispatch",
-      "hl.dsp.window.move({ workspace = '" + trayWorkspaceName + "', follow = false })"])
+      "function() require('splitstack').ungroup(); hl.dispatch(hl.dsp.window.move({ workspace = '" + trayWorkspaceName + "', follow = false })) end"])
     return "ok"
   }
 
@@ -867,7 +876,7 @@ Item {
   }
 
   function slotHotkeyHint(index, pinned) {
-    if (pinned) return "SUPER + Y  focus pinned window\nSUPER + Z  unpin"
+    if (pinned) return "SUPER + Y  switch between stack and split\nSUPER + Z  unpin"
     if (index < 0 || index >= SlotMoves.MIN_SLOTS) return ""
     var key = String(index + 1)
     return "SUPER + " + key + "  select slot\nSUPER + SHIFT + " + key + "  move client here"
@@ -901,6 +910,50 @@ Item {
     for (var key in slotsByWorkspace) next[key] = slotsByWorkspace[key]
     next[String(ws)] = slots
     slotsByWorkspace = next
+    queueOrderSync(ws)
+  }
+
+  // The slots decide the window order; splitstack's group follows it.
+  property var orderSyncQueue: ({})
+  property var orderSent: ({})
+
+  function queueOrderSync(ws) {
+    if (!(Number(ws) > 0)) return
+    orderSyncQueue[String(ws)] = true
+    orderSyncTimer.restart()
+  }
+
+  function flushOrderSync() {
+    var queue = orderSyncQueue
+    orderSyncQueue = ({})
+    for (var ws in queue) {
+      var payload = SlotMoves.orderedAddresses(slotsFor(ws)).join(" ")
+      if (orderSent[ws] === payload) continue
+      orderSent[ws] = payload
+      Quickshell.execDetached(["hyprctl", "dispatch",
+        "function() require('splitstack').set_order(" + Number(ws) + ", '" + payload + "') end"])
+    }
+  }
+
+  // A config reload starts the layout with empty state.
+  function resendOrder() {
+    orderSent = ({})
+    for (var ws in slotsByWorkspace) queueOrderSync(ws)
+  }
+
+  Timer {
+    id: splitColorTimer
+    interval: 40
+    repeat: false
+    onTriggered: Quickshell.execDetached(["hyprctl", "dispatch",
+      "function() require('splitstack').set_split_color('" + SplitColor.hex(root.splitColor) + "') end"])
+  }
+
+  Timer {
+    id: orderSyncTimer
+    interval: 40
+    repeat: false
+    onTriggered: root.flushOrderSync()
   }
 
   function slotCountFor(ws) { return Math.max(SlotMoves.MIN_SLOTS, slotsFor(ws).length) }
@@ -1086,15 +1139,19 @@ Item {
 
   // ---- focus / visibility -------------------------------------------------
 
-  function dispatchFocus(address) {
-    Quickshell.execDetached(["hyprctl", "dispatch", "hl.dsp.focus({ window = 'address:" + address + "' })"])
-  }
-
   // Targets the workspace explicitly: layout messages always hit the focused
   // monitor, so a panel on another monitor would disturb the wrong workspace.
   function dispatchVisible(ws, arg) {
     Quickshell.execDetached(["hyprctl", "dispatch",
       "function() require('splitstack').set_visible(" + Number(ws) + ", '" + arg + "') end"])
+  }
+
+  // One ordered Lua call: separate hyprctl processes could focus the window
+  // before it is back on its workspace.
+  function dispatchVisibleFocus(ws, address) {
+    Quickshell.execDetached(["hyprctl", "dispatch",
+      "function() require('splitstack').set_visible(" + Number(ws) + ", '" + address + "'); "
+      + "hl.dispatch(hl.dsp.focus({ window = 'address:" + address + "' })) end"])
   }
 
   function focusClient(client, fromHistory) {
@@ -1105,8 +1162,7 @@ Item {
     setActiveFor(ws, address)
     if (!fromHistory) recordFocus(ws, address)
     queuePendingFocus(address)
-    dispatchVisible(ws, address)
-    dispatchFocus(address)
+    dispatchVisibleFocus(ws, address)
     return true
   }
 
@@ -1130,10 +1186,10 @@ Item {
 
   // Held SUPER+J/K repeats faster than hyprctl round-trips. Separate
   // visibility and focus dispatches from overlapping calls then race: focus
-  // can hit a still-parked window, Hyprland moves focus to the other monitor
-  // and later repeats cycle that workspace. So a repeat burst stays pinned to
-  // the workspace it started on, selection updates immediately, and only the
-  // latest target is dispatched, as one ordered Lua call.
+  // can hit a window that is still hidden, Hyprland moves focus to the other
+  // monitor and later repeats cycle that workspace. So a repeat burst stays
+  // pinned to the workspace it started on, selection updates immediately, and
+  // only the latest target is dispatched, as one ordered Lua call.
   property int cycleWs: 0
   property double cycleAt: 0
   property var pendingCycle: null
@@ -1366,10 +1422,7 @@ Item {
       lastSnapshot = ""
       clampTrayHighlight()
       Quickshell.execDetached(SlotMoves.closeWindowCommand(target))
-      if (returnTo && clientForAddress(returnTo)) {
-        dispatchVisible(ws, returnTo)
-        dispatchFocus(returnTo)
-      }
+      if (returnTo && clientForAddress(returnTo)) dispatchVisibleFocus(ws, returnTo)
       return "ok"
     }
     var active = activeClientFor(ws)
@@ -1448,6 +1501,7 @@ Item {
   function loadClients(raw) {
     var all
     try { all = JSON.parse(String(raw || "[]")) } catch (error) { return }
+    all.forEach(SlotMoves.mapHiddenWorkspace)
 
     var liveAddresses = ({})
     all.forEach(function(client) { liveAddresses[normalizeAddress(client.address)] = true })
@@ -1648,6 +1702,8 @@ Item {
       if (name === "configreloaded") {
         root.refreshAnimationsEnabled()
         root.syncTrayClickWatch(true)
+        root.resendOrder()
+        splitColorTimer.restart()
       }
       if (name === "openwindow") root.addClientFromEvent(event)
       else if (name === "closewindow") root.handleCloseWindowEvent(event)
@@ -1689,6 +1745,7 @@ Item {
     root.scheduleSync()
     root.refreshAnimationsEnabled()
     root.syncTrayClickWatch(true)
+    splitColorTimer.restart()
   }
 
   Variants {
@@ -1858,7 +1915,7 @@ Item {
                   // Subtle looping coin-style shine sweeping across the selected slot.
                   Rectangle {
                     id: selShine
-                    visible: root.animationsEnabled
+                    visible: root.animationsEnabled && !slot.isPinned
                     width: Style.space(70)
                     height: parent.height * 3
                     anchors.verticalCenter: parent.verticalCenter
@@ -1872,7 +1929,7 @@ Item {
                     }
                     opacity: 0
                     SequentialAnimation {
-                      running: slot.isSelected && root.animationsEnabled
+                      running: slot.isSelected && !slot.isPinned && root.animationsEnabled
                       loops: Animation.Infinite
                       ParallelAnimation {
                         NumberAnimation { target: selShine; property: "x"; from: -selShine.width * 0.5; to: selShine.parent.width - selShine.width * 0.5; duration: 2200 }
@@ -1884,46 +1941,23 @@ Item {
                       PauseAnimation { duration: 2600 }
                     }
                   }
-                  Shape {
-                    anchors { left: parent.left; verticalCenter: parent.verticalCenter }
-                    width: Style.space(7)
-                    height: Style.space(12)
-                    preferredRendererType: Shape.CurveRenderer
-                    ShapePath {
-                      strokeWidth: 0
-                      strokeColor: "transparent"
-                      fillColor: Color.accent
-                      startX: 0; startY: 0
-                      PathLine { x: Style.space(7); y: Style.space(6) }
-                      PathLine { x: 0; y: Style.space(12) }
-                      PathLine { x: 0; y: 0 }
-                    }
-                  }
                 }
 
-                Rectangle {
-                  visible: slot.isPinned && !slot.isSelected
-                  anchors.fill: parent
-                  anchors.leftMargin: 44
-                  gradient: Gradient {
-                    orientation: Gradient.Horizontal
-                    GradientStop { position: 0.0; color: "transparent" }
-                    GradientStop { position: 0.5; color: Qt.rgba(0.88, 0.69, 0.41, 0.12) }
-                    GradientStop { position: 1.0; color: "transparent" }
+                Shape {
+                  visible: slot.isSelected || slot.isPinned
+                  anchors { left: parent.left; verticalCenter: parent.verticalCenter }
+                  width: Style.space(7)
+                  height: Style.space(12)
+                  preferredRendererType: Shape.CurveRenderer
+                  ShapePath {
+                    strokeWidth: 0
+                    strokeColor: "transparent"
+                    fillColor: slot.isPinned ? root.splitColor : Color.accent
+                    startX: 0; startY: 0
+                    PathLine { x: Style.space(7); y: Style.space(6) }
+                    PathLine { x: 0; y: Style.space(12) }
+                    PathLine { x: 0; y: 0 }
                   }
-                }
-
-                Rectangle {
-                  visible: slot.isPinned
-                  anchors { left: parent.left; right: parent.right; top: parent.top }
-                  height: Style.space(2)
-                  color: root.yellowColor
-                }
-                Rectangle {
-                  visible: slot.isPinned
-                  anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
-                  height: Style.space(2)
-                  color: slot.isPinned ? root.yellowColor : Color.accent
                 }
 
                 TapHandler { acceptedButtons: Qt.LeftButton; onTapped: root.selectSlot(panel.panelWs, slot.index) }
@@ -1938,8 +1972,8 @@ Item {
                     id: slotNumber
                     width: Style.space(33)
                     anchors.verticalCenter: parent.verticalCenter
-                    text: slot.isPinned ? "X" : String(slot.index + 1)
-                    color: slot.isPinned ? root.yellowColor : slot.isSelected ? Color.bar.text : Color.accent
+                    text: String(slot.index + 1)
+                    color: slot.isPinned ? root.splitColor : slot.isSelected ? Color.bar.text : Color.accent
                     font.family: Style.font.family
                     font.pixelSize: Style.font.title
                     font.weight: Font.Bold
@@ -1994,7 +2028,7 @@ Item {
                           anchors.right: parent.right
                           anchors.verticalCenter: parent.verticalCenter
                           text: String(clientRow.client.title || clientRow.client.class || "?")
-                          color: clientRow.isPinnedClient ? root.yellowColor : Color.bar.text
+                          color: clientRow.isPinnedClient ? root.splitColor : Color.bar.text
                           font.family: Style.font.family
                           font.pixelSize: Style.font.body
                           elide: Text.ElideRight
