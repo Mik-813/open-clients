@@ -16,6 +16,13 @@ hl.config({
   general = {
     layout = "lua:splitstack",
   },
+  -- Each pane's stack is one group, so the tab bar would only repeat the taskbar.
+  group = {
+    auto_group = true,
+    groupbar = {
+      enabled = false,
+    },
+  },
 })
 
 hl.workspace_rule({ workspace = "1", layout = "lua:splitstack" })
