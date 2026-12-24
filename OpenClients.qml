@@ -870,7 +870,7 @@ Item {
   }
 
   function slotHotkeyHint(index, pinned) {
-    if (pinned) return "SUPER + Y  focus pinned window\nSUPER + Z  unpin"
+    if (pinned) return "SUPER + Y  switch between stack and split\nSUPER + Z  unpin"
     if (index < 0 || index >= SlotMoves.MIN_SLOTS) return ""
     var key = String(index + 1)
     return "SUPER + " + key + "  select slot\nSUPER + SHIFT + " + key + "  move client here"

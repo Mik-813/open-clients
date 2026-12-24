@@ -199,7 +199,8 @@ Keys (`~/.config/hypr/bindings.lua`):
   up / down.
 - `SUPER + SHIFT + H` / `SUPER + SHIFT + L` - move the focused window to the
   previous / next monitor (onto its active workspace; focus follows).
-- `SUPER + Z` - toggle the split; `SUPER + Y` - focus the pinned window.
+- `SUPER + Z` - toggle the split; `SUPER + Y` - switch between the stack
+  and the split window.
 - `SUPER + [` / `SUPER + ]` - select the previous / next display. The workspace
   shortcuts below act on the selected display only.
 - `SUPER + CTRL + 1-9, 0` - switch the selected display to its workspace 1-10.

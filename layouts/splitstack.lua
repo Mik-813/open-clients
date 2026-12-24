@@ -4,7 +4,8 @@
 --   * toggle  (SUPER+Z): split if monocle, unsplit if split.
 --   * split   (not split yet): a pane opens on the right and takes the focused
 --             window. All the other windows stack on the left, each filling the left pane.
---   * split / focuspinned (SUPER+Y, already split): focus the pinned (right) window.
+--   * split   (already split): focus the pinned (right) window.
+--   * switch  (SUPER+Y): move focus between the stack and the pinned window.
 --   * unsplit: back to full-screen monocle.
 --   * With fewer than two windows the split always resolves by itself.
 --
@@ -518,9 +519,8 @@ local function on_message(ctx, msg)
 
     if cmd == "toggle" then
         cmd = st.split and "unsplit" or "split"
-    elseif cmd == "focuspinned" then
-        if not st.split then return end
-        cmd = "split"
+    elseif cmd == "switch" then
+        cmd, arg = "focus", (st.split and aid == st.right) and "l" or "r"
     end
 
     if cmd == "split" then

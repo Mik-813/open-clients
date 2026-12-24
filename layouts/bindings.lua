@@ -10,11 +10,11 @@ hl.unbind("XF86Display")
 hl.unbind("SUPER + W")
 o.bind("SUPER + W", "Close window", "omarchy-shell mik.open-clients closeActive")
 
--- Splitstack: Z toggles the split, Y focuses the pinned window.
+-- Splitstack: Z toggles the split, Y switches between the stack and the split window.
 hl.unbind("SUPER + Z")
 hl.unbind("SUPER + Y")
 o.bind("SUPER + Z", "Toggle split (pin / unpin)", hl.dsp.layout("toggle"))
-o.bind("SUPER + Y", "Focus pinned window",        hl.dsp.layout("focuspinned"))
+o.bind("SUPER + Y", "Switch between stack and split", hl.dsp.layout("switch"))
 
 -- Taskbar order navigation (skips empty slots and the pinned window).
 hl.unbind("SUPER + Tab")
