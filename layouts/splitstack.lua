@@ -337,7 +337,52 @@ local function in_order(group, wins)
     return true
 end
 
-local function grouped_as_wanted(key, st)
+-- The pinned window carries a tag, and a window rule on that tag colors its
+-- border. Tags outlive a config reload, so any tagged window that is not pinned
+-- (anymore) counts as stale.
+local SPLIT_TAG = "splitstack-split"
+
+local function has_split_tag(w)
+    if type(w.tags) ~= "table" then return false end
+    for _, tag in ipairs(w.tags) do
+        if tag == SPLIT_TAG then return true end
+    end
+    return false
+end
+
+-- Windows whose tag is wrong: untagged pinned window of workspace `key`, or
+-- stale tags anywhere.
+local function wrongly_tagged(key)
+    local out = {}
+    if not hl.get_windows or not hl.dsp.window.tag then return out end
+    local pinned = {}
+    for _, st in pairs(S) do
+        if st.split and st.right ~= nil then pinned[st.right] = true end
+    end
+    for _, w in ipairs(hl.get_windows()) do
+        local id = win_id(w)
+        local tagged = has_split_tag(w)
+        if tagged and not (id ~= nil and pinned[id]) then
+            out[#out + 1] = { window = w, want = false }
+        elseif not tagged and id ~= nil and S[key] and S[key].split and id == S[key].right then
+            out[#out + 1] = { window = w, want = true }
+        end
+    end
+    return out
+end
+
+local function sync_split_tags(key, want)
+    for _, t in ipairs(wrongly_tagged(key)) do
+        if t.want == want then
+            hl.dispatch(hl.dsp.window.tag({
+                tag = (want and "+" or "-") .. SPLIT_TAG, window = "address:" .. t.window.address,
+            }))
+        end
+    end
+end
+
+local function in_sync(key, st)
+    if #wrongly_tagged(key) > 0 then return false end
     local wins, top, right = stack_windows(key, st)
     if st.hidden_all then return #wins == 0 end
     for _, id in ipairs(st.order) do
@@ -411,6 +456,9 @@ local function sync_group(key)
     local st = S[key]
     if not st or syncing then return end
     syncing = true
+    -- Hyprland doesn't restyle hidden group members: untag before the window
+    -- joins the group, tag after it left.
+    pcall(sync_split_tags, key, false)
     pcall(function()
         if st.hidden_all and st.split and st.right then ungroup(live_window(key, st, st.right)) end
         move_stack(key, st)
@@ -428,6 +476,7 @@ local function sync_group(key)
             end
         end
     end)
+    pcall(sync_split_tags, key, true)
     syncing = false
     if st.refocus then
         st.refocus = nil
@@ -464,7 +513,12 @@ local function request_group_sync(key)
     pending[key] = true
     hl.timer(function()
         pending[key] = nil
-        if layout_is_ours(key) then sync_group(key) else S[key] = nil end
+        if layout_is_ours(key) then
+            sync_group(key)
+        else
+            S[key] = nil
+            pcall(sync_split_tags, key, false)
+        end
     end, { timeout = 1, type = "oneshot" })
 end
 
@@ -642,7 +696,7 @@ hl.layout.register("splitstack", {
         -- and rotate the monocle stack by one window.
         if not syncing then
             refresh(ctx, st, nil, key)
-            if not grouped_as_wanted(key, st) then request_group_sync(key) end
+            if not in_sync(key, st) then request_group_sync(key) end
         end
         place_all(ctx, st)
     end,
@@ -794,7 +848,18 @@ function M.set_order(ws, addresses)
     local st = S[key]
     if not st then return end
     st.order = ranked(st, words, st.order)
-    if not grouped_as_wanted(key, st) then request_group_sync(key) end
+    if not in_sync(key, st) then request_group_sync(key) end
+end
+
+-- Taskbar entry point: the border color ("rrggbb") of the focused split window.
+local split_color = nil
+function M.set_split_color(hex)
+    hex = tostring(hex or ""):lower()
+    if hex == split_color or #hex ~= 6 or hex:find("%X") then return end
+    split_color = hex
+    hl.window_rule({
+        name = SPLIT_TAG, match = { tag = SPLIT_TAG }, border_color = "rgb(" .. hex .. ")",
+    })
 end
 
 -- Taskbar entry point: show the desktop ("none") or the given window on a

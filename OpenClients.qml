@@ -12,6 +12,7 @@ import "lib/ClientIcons.js" as ClientIcons
 import "lib/FocusHistory.js" as FocusHistory
 import "lib/PlayerSource.js" as PlayerSource
 import "lib/SnowState.js" as SnowState
+import "lib/SplitColor.js" as SplitColor
 import "lib/TaskbarMode.js" as TaskbarMode
 import "components" as Components
 
@@ -55,7 +56,12 @@ Item {
   signal trayActivateRequested(int ws, int index)
   // Hyprland submap (defined in bindings.lua) active while a tray menu is open.
   readonly property string trayMenuSubmap: "tray-menu"
-  readonly property color yellowColor: "#e0af68"
+  // Marks the split window: its slot, and its border through splitstack.
+  readonly property color splitColor: {
+    var c = SplitColor.opposite(Color.accent)
+    return Qt.rgba(c.r, c.g, c.b, 1)
+  }
+  onSplitColorChanged: splitColorTimer.restart()
   // Sidebar background = theme bar color + a black layer at dimOpacity on top.
   // sidebarBackground is the flattened equivalent for parts that blend into it.
   // Scales with theme brightness: light themes get a faint dim, dark themes a stronger one.
@@ -936,6 +942,14 @@ Item {
   }
 
   Timer {
+    id: splitColorTimer
+    interval: 40
+    repeat: false
+    onTriggered: Quickshell.execDetached(["hyprctl", "dispatch",
+      "function() require('splitstack').set_split_color('" + SplitColor.hex(root.splitColor) + "') end"])
+  }
+
+  Timer {
     id: orderSyncTimer
     interval: 40
     repeat: false
@@ -1689,6 +1703,7 @@ Item {
         root.refreshAnimationsEnabled()
         root.syncTrayClickWatch(true)
         root.resendOrder()
+        splitColorTimer.restart()
       }
       if (name === "openwindow") root.addClientFromEvent(event)
       else if (name === "closewindow") root.handleCloseWindowEvent(event)
@@ -1730,6 +1745,7 @@ Item {
     root.scheduleSync()
     root.refreshAnimationsEnabled()
     root.syncTrayClickWatch(true)
+    splitColorTimer.restart()
   }
 
   Variants {
@@ -1899,7 +1915,7 @@ Item {
                   // Subtle looping coin-style shine sweeping across the selected slot.
                   Rectangle {
                     id: selShine
-                    visible: root.animationsEnabled
+                    visible: root.animationsEnabled && !slot.isPinned
                     width: Style.space(70)
                     height: parent.height * 3
                     anchors.verticalCenter: parent.verticalCenter
@@ -1913,7 +1929,7 @@ Item {
                     }
                     opacity: 0
                     SequentialAnimation {
-                      running: slot.isSelected && root.animationsEnabled
+                      running: slot.isSelected && !slot.isPinned && root.animationsEnabled
                       loops: Animation.Infinite
                       ParallelAnimation {
                         NumberAnimation { target: selShine; property: "x"; from: -selShine.width * 0.5; to: selShine.parent.width - selShine.width * 0.5; duration: 2200 }
@@ -1925,46 +1941,23 @@ Item {
                       PauseAnimation { duration: 2600 }
                     }
                   }
-                  Shape {
-                    anchors { left: parent.left; verticalCenter: parent.verticalCenter }
-                    width: Style.space(7)
-                    height: Style.space(12)
-                    preferredRendererType: Shape.CurveRenderer
-                    ShapePath {
-                      strokeWidth: 0
-                      strokeColor: "transparent"
-                      fillColor: Color.accent
-                      startX: 0; startY: 0
-                      PathLine { x: Style.space(7); y: Style.space(6) }
-                      PathLine { x: 0; y: Style.space(12) }
-                      PathLine { x: 0; y: 0 }
-                    }
-                  }
                 }
 
-                Rectangle {
-                  visible: slot.isPinned && !slot.isSelected
-                  anchors.fill: parent
-                  anchors.leftMargin: 44
-                  gradient: Gradient {
-                    orientation: Gradient.Horizontal
-                    GradientStop { position: 0.0; color: "transparent" }
-                    GradientStop { position: 0.5; color: Qt.rgba(0.88, 0.69, 0.41, 0.12) }
-                    GradientStop { position: 1.0; color: "transparent" }
+                Shape {
+                  visible: slot.isSelected || slot.isPinned
+                  anchors { left: parent.left; verticalCenter: parent.verticalCenter }
+                  width: Style.space(7)
+                  height: Style.space(12)
+                  preferredRendererType: Shape.CurveRenderer
+                  ShapePath {
+                    strokeWidth: 0
+                    strokeColor: "transparent"
+                    fillColor: slot.isPinned ? root.splitColor : Color.accent
+                    startX: 0; startY: 0
+                    PathLine { x: Style.space(7); y: Style.space(6) }
+                    PathLine { x: 0; y: Style.space(12) }
+                    PathLine { x: 0; y: 0 }
                   }
-                }
-
-                Rectangle {
-                  visible: slot.isPinned
-                  anchors { left: parent.left; right: parent.right; top: parent.top }
-                  height: Style.space(2)
-                  color: root.yellowColor
-                }
-                Rectangle {
-                  visible: slot.isPinned
-                  anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
-                  height: Style.space(2)
-                  color: slot.isPinned ? root.yellowColor : Color.accent
                 }
 
                 TapHandler { acceptedButtons: Qt.LeftButton; onTapped: root.selectSlot(panel.panelWs, slot.index) }
@@ -1979,8 +1972,8 @@ Item {
                     id: slotNumber
                     width: Style.space(33)
                     anchors.verticalCenter: parent.verticalCenter
-                    text: slot.isPinned ? "X" : String(slot.index + 1)
-                    color: slot.isPinned ? root.yellowColor : slot.isSelected ? Color.bar.text : Color.accent
+                    text: slot.isPinned ? "1" : String(slot.index + 1)
+                    color: slot.isPinned ? root.splitColor : slot.isSelected ? Color.bar.text : Color.accent
                     font.family: Style.font.family
                     font.pixelSize: Style.font.title
                     font.weight: Font.Bold
@@ -2035,7 +2028,7 @@ Item {
                           anchors.right: parent.right
                           anchors.verticalCenter: parent.verticalCenter
                           text: String(clientRow.client.title || clientRow.client.class || "?")
-                          color: clientRow.isPinnedClient ? root.yellowColor : Color.bar.text
+                          color: clientRow.isPinnedClient ? root.splitColor : Color.bar.text
                           font.family: Style.font.family
                           font.pixelSize: Style.font.body
                           elide: Text.ElideRight

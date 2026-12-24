@@ -351,6 +351,11 @@ local run = {
         recalc(g.current.workspace.id)
     end,
     lock = function(a) lookup(a.window).group.locked = a.action ~= "off" end,
+    tag = function(a)
+        local w = lookup(a.window)
+        if w.group and w.group.current ~= w then fail("a hidden window is not restyled") end
+        w.tags = a.tag:sub(1, 1) == "+" and { a.tag:sub(2) } or {}
+    end,
     set_prop = function(a) recalc(lookup(a.window).workspace.id) end,
     workspace_move = function(a) world.workspace_move = a.workspace .. " to " .. a.monitor end,
     move = function(a)
@@ -368,6 +373,7 @@ local run = {
 local function dsp(name) return function(arg) return { type = name, target = arg } end end
 _G.hl.dsp.group = { toggle = dsp("toggle"), active = dsp("active"), lock = dsp("lock") }
 _G.hl.dsp.window.set_prop = dsp("set_prop")
+_G.hl.dsp.window.tag = dsp("tag")
 _G.hl.dsp.window.move = dsp("move")
 _G.hl.dsp.workspace = { move = dsp("workspace_move") }
 _G.hl.dispatch = function(cmd) run[cmd.type](cmd.target) end
@@ -643,5 +649,42 @@ settle()
 assert_eq(members(da), "0xd4,0xd3,0xd2,0xd1", "an order sent while hidden applies on restore")
 splitstack.set_order(99, "0xd1")
 assert_eq(splitstack._state[99], nil, "an order for an unknown workspace creates no state")
+
+-- 8. The split window is tagged, and the tag's rule colors its border.
+local function tagged()
+    local out = {}
+    for _, w in ipairs(world.windows) do
+        if w.tags and w.tags[1] then out[#out + 1] = w.address .. ":" .. table.concat(w.tags, "+") end
+    end
+    return table.concat(out, ",")
+end
+local fa = open("0xf1", 25)
+local fb = open("0xf2", 25)
+message(25, "split")
+assert_eq(tagged(), "0xf2:splitstack-split", "only the split window is tagged")
+assert_eq(world.active, fa, "splitting focuses the stack")
+message(25, "switch")
+assert_eq(world.active, fb, "switch focuses the split window")
+message(25, "switch")
+assert_eq(world.active, fa, "switch goes back to the stack")
+message(25, "unsplit")
+assert_eq(tagged(), "", "unsplit removes the tag")
+assert_eq(members(fa), "0xf1,0xf2", "unsplit groups the windows again")
+
+fb.tags = { "splitstack-split" }
+set_active(fb)
+splitstack._state[25] = nil -- what a config reload leaves behind
+recalc(25)
+settle()
+assert_eq(tagged(), "", "a tag left over from before a config reload is removed")
+
+local rules = {}
+_G.hl.window_rule = function(rule) rules[#rules + 1] = rule end
+splitstack.set_split_color("F7CF7A")
+splitstack.set_split_color("f7cf7a")
+splitstack.set_split_color("nope")
+assert_eq(#rules, 1, "only a new valid color changes the rule")
+assert_eq(rules[1].border_color, "rgb(f7cf7a)", "the rule uses the color")
+assert_eq(rules[1].match.tag, "splitstack-split", "the rule matches the split window's tag")
 
 print("All splitstack layout tests passed successfully!")
