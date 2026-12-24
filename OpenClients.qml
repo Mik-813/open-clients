@@ -1136,8 +1136,8 @@ Item {
 
   // Held SUPER+J/K repeats faster than hyprctl round-trips. Separate
   // visibility and focus dispatches from overlapping calls then race: focus
-  // can hit a still-parked window, Hyprland moves focus to the other monitor
-  // and later repeats cycle that workspace. So a repeat burst stays pinned to
+  // can hit a window that is still hidden, Hyprland moves focus to the other
+  // monitor and later repeats cycle that workspace. So a repeat burst stays pinned to
   // the workspace it started on, selection updates immediately, and only the
   // latest target is dispatched, as one ordered Lua call.
   property int cycleWs: 0
