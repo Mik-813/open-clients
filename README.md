@@ -32,6 +32,7 @@ post-update hook, and visual snow state).
 
 ## Sidebar
 
+Splitstack keeps each stack in one Hyprland group, ordered like the slots.
 There are 9 window slots (`SUPER + 1..9`) followed by the tray row (slot 0,
 pinned below the slot list). The mouse wheel over the slot list cycles the
 selected window slot (wraps) and the list scrolls automatically to keep the

@@ -904,6 +904,42 @@ Item {
     for (var key in slotsByWorkspace) next[key] = slotsByWorkspace[key]
     next[String(ws)] = slots
     slotsByWorkspace = next
+    queueOrderSync(ws)
+  }
+
+  // The slots decide the window order; splitstack's group follows it.
+  property var orderSyncQueue: ({})
+  property var orderSent: ({})
+
+  function queueOrderSync(ws) {
+    if (!(Number(ws) > 0)) return
+    orderSyncQueue[String(ws)] = true
+    orderSyncTimer.restart()
+  }
+
+  function flushOrderSync() {
+    var queue = orderSyncQueue
+    orderSyncQueue = ({})
+    for (var ws in queue) {
+      var payload = SlotMoves.orderedAddresses(slotsFor(ws)).join(" ")
+      if (orderSent[ws] === payload) continue
+      orderSent[ws] = payload
+      Quickshell.execDetached(["hyprctl", "dispatch",
+        "function() require('splitstack').set_order(" + Number(ws) + ", '" + payload + "') end"])
+    }
+  }
+
+  // A config reload starts the layout with empty state.
+  function resendOrder() {
+    orderSent = ({})
+    for (var ws in slotsByWorkspace) queueOrderSync(ws)
+  }
+
+  Timer {
+    id: orderSyncTimer
+    interval: 40
+    repeat: false
+    onTriggered: root.flushOrderSync()
   }
 
   function slotCountFor(ws) { return Math.max(SlotMoves.MIN_SLOTS, slotsFor(ws).length) }
@@ -1137,9 +1173,9 @@ Item {
   // Held SUPER+J/K repeats faster than hyprctl round-trips. Separate
   // visibility and focus dispatches from overlapping calls then race: focus
   // can hit a window that is still hidden, Hyprland moves focus to the other
-  // monitor and later repeats cycle that workspace. So a repeat burst stays pinned to
-  // the workspace it started on, selection updates immediately, and only the
-  // latest target is dispatched, as one ordered Lua call.
+  // monitor and later repeats cycle that workspace. So a repeat burst stays
+  // pinned to the workspace it started on, selection updates immediately, and
+  // only the latest target is dispatched, as one ordered Lua call.
   property int cycleWs: 0
   property double cycleAt: 0
   property var pendingCycle: null
@@ -1652,6 +1688,7 @@ Item {
       if (name === "configreloaded") {
         root.refreshAnimationsEnabled()
         root.syncTrayClickWatch(true)
+        root.resendOrder()
       }
       if (name === "openwindow") root.addClientFromEvent(event)
       else if (name === "closewindow") root.handleCloseWindowEvent(event)

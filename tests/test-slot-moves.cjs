@@ -215,3 +215,8 @@ test("mapHiddenWorkspace maps a hidden stack back to its workspace only", () => 
   assertSlots(on(2, "2"), { id: 2, name: "2" })
   assertSlots(context.mapHiddenWorkspace({ address: "0x1" }), { address: "0x1" })
 })
+
+test("orderedAddresses lists windows in slot order and drops anything unsafe", () => {
+  assertSlots(context.orderedAddresses([["0xB"], [], ["a", "0xc"], ["0x1') evil"]]), ["0xb", "0xa", "0xc"])
+  assertSlots(context.orderedAddresses(null), [])
+})

@@ -182,6 +182,25 @@ local function recover_hidden(key)
     return st
 end
 
+-- `ids` sorted by a list of addresses; unlisted windows follow in their
+-- current relative order.
+local function ranked(st, addresses, ids)
+    local out, seen = {}, {}
+    local function add(id)
+        if id ~= nil and st.set[id] and not seen[id] then
+            seen[id] = true
+            out[#out + 1] = id
+        end
+    end
+    for _, a in ipairs(addresses) do add(st.addr and st.addr[a:lower()]) end
+    for _, id in ipairs(ids) do add(id) end
+    return out
+end
+
+-- The taskbar's slot order per workspace. Kept because it can arrive before the
+-- layout knows a window.
+local slot_order = {}
+
 ---------------------------------------------------------------------------
 -- Reconcile state with the live target list, auto-resolve the split.
 ---------------------------------------------------------------------------
@@ -234,6 +253,8 @@ local function refresh(ctx, st, aid, key)
             end
         end
     end
+
+    if slot_order[key] then st.order = ranked(st, slot_order[key], st.order) end
 
     -- A map-time recalculate still reports the PREVIOUS window as active, so
     -- only trust `aid` on passes that did not add a window.
@@ -481,16 +502,7 @@ local function set_history(arg)
     local key = tonumber(table.remove(words, 1))
     local st = key ~= nil and S[key] or nil
     if not st then return end
-    local ids, seen = {}, {}
-    local function add(id)
-        if id ~= nil and st.set[id] and not seen[id] then
-            seen[id] = true
-            ids[#ids + 1] = id
-        end
-    end
-    for _, a in ipairs(words) do add(st.addr and st.addr[a:lower()]) end
-    for _, id in ipairs(st.mru) do add(id) end
-    st.mru = ids
+    st.mru = ranked(st, words, st.mru)
 end
 
 local function on_message(ctx, msg)
@@ -770,6 +782,20 @@ hl.on("window.close", function(w)
         request_group_sync(target_key)
     end)
 end)
+
+-- Taskbar entry point: the window addresses of a workspace in slot order. The
+-- taskbar slots decide the order and the group follows, never the reverse.
+function M.set_order(ws, addresses)
+    local key = tonumber(ws)
+    if not key then return end
+    local words = {}
+    for w in tostring(addresses or ""):gmatch("%S+") do words[#words + 1] = w end
+    slot_order[key] = words
+    local st = S[key]
+    if not st then return end
+    st.order = ranked(st, words, st.order)
+    if not grouped_as_wanted(key, st) then request_group_sync(key) end
+end
 
 -- Taskbar entry point: show the desktop ("none") or the given window on a
 -- specific workspace. Unlike hl.dsp.layout(), which always targets the focused
