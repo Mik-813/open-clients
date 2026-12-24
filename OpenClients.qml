@@ -1972,7 +1972,7 @@ Item {
                     id: slotNumber
                     width: Style.space(33)
                     anchors.verticalCenter: parent.verticalCenter
-                    text: slot.isPinned ? "1" : String(slot.index + 1)
+                    text: String(slot.index + 1)
                     color: slot.isPinned ? root.splitColor : slot.isSelected ? Color.bar.text : Color.accent
                     font.family: Style.font.family
                     font.pixelSize: Style.font.title
