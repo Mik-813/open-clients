@@ -50,3 +50,9 @@ test("normalizeBool handles string forms used over IPC", () => {
   assert.equal(S.normalizeBool("true"), true)
   assert.equal(S.normalizeBool("1"), true)
 })
+
+test("luaSetCall quotes the module path and normalizes settings", () => {
+  const call = S.luaSetCall("/home/o'neil/a\\b.lua", { intensity: 9, grain: 3, fps: "30", mono: "color" })
+  assert.ok(call.includes("dofile('/home/o\\'neil/a\\\\b.lua')"))
+  assert.ok(call.includes("{ intensity = 0.5, grain = 3, fps = 30, mono = false }"))
+})

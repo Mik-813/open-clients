@@ -12,7 +12,7 @@ numbered slots and provides slot navigation, movement, and close actions.
   - `ClientIcon.qml` - client icon rendering.
   - `MediaPlayer.qml` - full-width MPRIS player band (browser music, Spotify, ...) with blurred cover art,
     seek bar, controls and source chips.
-  - `VisualSnow.qml` + `shaders/snow.frag(.qsb)` - fullscreen static-noise overlay.
+  - `VisualSnow.qml` - switches on the static-noise screen shader in `layouts/visual-snow.lua`.
   - `SpacesBar.qml` - Zen-style spaces tabs (with editor and tooltips) pinned to the top of the sidebar.
   - `TraySlot.qml` - slot 0: system tray plus windows parked on `special:tray`, pinned under the slot list.
   - `SidebarDock.qml` - clock and settings gear docked at the bottom of the sidebar.
@@ -20,7 +20,7 @@ numbered slots and provides slot navigation, movement, and close actions.
 - `lib/` - JavaScript helpers for slot operations, client icon lookup/cache, player source lookup, media artwork tint, visual snow state, per-display spaces, and taskbar modes.
 - `scripts/` - icon processing and `.desktop` launch attribution utilities (`crop-icon.py`, `desktop-icons.py`) plus offline Docker tool containers (`scripts/test/`, `scripts/lint/`).
 - `script/` + `run.sh` - modular project runner with interactive TUI for host setup/restoration, status, reload, lint, and tests (see `docs/runner.md`).
-- `layouts/` - Hyprland Lua files shipped alongside the plugin (`splitstack.lua`, post-toggles `hypr-setup.lua`, and plugin `bindings.lua`).
+- `layouts/` - Hyprland Lua files shipped alongside the plugin (`splitstack.lua`, post-toggles `hypr-setup.lua`, plugin `bindings.lua`, and `visual-snow.lua`).
 - `hooks/post-update.d/` - Omarchy post-update hook keeping `lua:splitstack` active after `omarchy update`.
 - `tests/` - Node.js tests for the JavaScript helpers, Lua tests for the layout, and Python tests for `.desktop` icon attribution.
 - `manifest.json` - Omarchy plugin metadata.
@@ -262,16 +262,31 @@ omarchy-shell mik.open-clients clearDesktopIcon <class> <initialClass>
 
 ### Visual snow
 
-A click-through fullscreen noise layer on every monitor. Visual snow always
-starts **enabled** on startup/login, while your tuning (`intensity`, `grain`,
-`fps`, `mono`) persists in `~/.cache/omarchy/open-clients/snow.json`. Toggle it
-for the current session with the bar button, `SUPER + '` (bound via
+Static noise over every monitor, drawn by Hyprland's `decoration:screen_shader`
+(`layouts/visual-snow.lua`) rather than by a window. Visual snow
+always starts **enabled** on startup/login, while your tuning (`intensity`,
+`grain`, `fps`, `mono`) persists in `~/.cache/omarchy/open-clients/snow.json`.
+Toggle it for the current session with the bar button, `SUPER + '` (bound via
 `layouts/bindings.lua`), or IPC; right-click the bar button for settings.
 
 ```sh
 omarchy-shell mik.open-clients toggleSnow
 omarchy-shell mik.open-clients setSnow intensity 0.3
 ```
+
+Hyprland captures the screen before that shader runs, so screenshots and screen
+shares show the desktop without snow. Recordings made with Omarchy's screen
+recorder can still contain it, because gpu-screen-recorder reads the final
+display output.
+
+While snow is on:
+
+- It replaces any `decoration:screen_shader` you use, since Hyprland runs only one.
+- `debug:damage_tracking` is `0`, which the animation needs. Monitors redraw in
+  full, so GPU use is higher.
+
+Both options return to their previous values when snow is turned off or the shell
+exits.
 
 The service is `keepLoaded`, so changes to `OpenClients.qml` or its components
 need `omarchy restart shell` (or `./run.sh reload`) rather than a plugin hot-reload.

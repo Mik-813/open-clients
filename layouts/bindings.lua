@@ -178,6 +178,6 @@ o.bind("SUPER + period", "Taskbar settings", "omarchy-shell mik.open-clients ope
 -- Added next to Omarchy's own SUPER + comma notification bind, so no unbind.
 o.bind("SUPER + comma", "Hide taskbar overlay", "omarchy-shell -q mik.open-clients hideOverlay")
 
--- Toggle visual snow overlay (code:48 = "'" key, layout-independent like Omarchy defaults).
+-- Toggle visual snow (code:48 = "'" key, layout-independent like Omarchy defaults).
 hl.unbind("SUPER + code:48")
 o.bind("SUPER + code:48", "Toggle visual snow", "omarchy-shell mik.open-clients toggleSnow")
