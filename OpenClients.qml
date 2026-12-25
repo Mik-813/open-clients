@@ -871,6 +871,7 @@ Item {
   }
 
   Components.VisualSnow {
+    id: visualSnow
     enabled: root.snowEnabled
     settings: root.snowSettings
   }
@@ -1701,6 +1702,7 @@ Item {
       var name = String(event && event.name ? event.name : "")
       if (name === "configreloaded") {
         root.refreshAnimationsEnabled()
+        visualSnow.push()
         root.syncTrayClickWatch(true)
         root.resendOrder()
         splitColorTimer.restart()

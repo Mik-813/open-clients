@@ -19,7 +19,7 @@ Running `./run.sh` with no arguments inside a terminal opens an interactive spli
 | `./run.sh setup --post-update` | Lightweight mode invoked by `~/.config/omarchy/hooks/post-update.d/mik-open-clients.hook` after `omarchy update`. |
 | `./run.sh status` | Read-only check of manifest validity, Hyprland config hooks, workspace-layout state overrides, live workspace layouts, config errors, and visual snow state. |
 | `./run.sh reload` | Run `omarchy restart hyprctl` (verifying zero config errors) and `omarchy restart shell`. |
-| `./run.sh test [files...]` | Run JS (`tests/*.cjs`), Lua (`tests/test-splitstack.lua`), and Python (`tests/test_*.py`) unit tests inside the offline Docker test container. |
+| `./run.sh test [files...]` | Run JS (`tests/*.cjs`), Lua (`tests/test-splitstack.lua`, `tests/test-visual-snow.lua`), and Python (`tests/test_*.py`) unit tests inside the offline Docker test container. |
 | `./run.sh lint` | Run `bash -n`, ShellCheck, `luac -p`, `node --check`, Python AST check, and `jq` validation inside the offline Docker lint container. |
 | `./run.sh check` | Run `lint`, `test`, and `omarchy plugin validate`. |
 | `./run.sh help` | Print command usage. |

@@ -1,27 +1,52 @@
 import QtQuick
 import Quickshell
+import Quickshell.Io
 import Quickshell.Wayland
+import "../lib/SnowState.js" as SnowState
 
-// Fullscreen, click-through overlay of animated static noise ("visual snow").
-// One layer-shell surface per screen; all state lives on the service.
+// Animated static noise ("visual snow"), drawn by Hyprland's screen shader so
+// that screenshots and screen shares don't contain it (layouts/visual-snow.lua).
+// The invisible 1x1 surfaces here switch the shader on while they exist, and
+// make otherwise idle monitors repaint at the chosen rate.
 Scope {
   id: root
 
   property bool enabled: true
   property var settings: ({})
 
-  readonly property real intensity: Number(settings.intensity !== undefined ? settings.intensity : 0.12)
-  readonly property real grain: Number(settings.grain !== undefined ? settings.grain : 2)
   readonly property int fps: Number(settings.fps !== undefined ? settings.fps : 24)
-  readonly property bool mono: settings.mono !== undefined ? !!settings.mono : true
+  readonly property string modulePath: decodeURIComponent(String(Qt.resolvedUrl("../layouts/visual-snow.lua")).replace(/^file:\/\//, ""))
 
-  property real frame: 0
+  property bool odd: false
+  property bool pushAgain: false
+
+  // Also needed after a Hyprland config reload, which drops the Lua state.
+  function push() {
+    if (pushProcess.running) {
+      pushAgain = true
+      return
+    }
+    pushProcess.command = ["hyprctl", "dispatch", SnowState.luaSetCall(modulePath, settings)]
+    pushProcess.running = true
+  }
+
+  onSettingsChanged: push()
+  Component.onCompleted: push()
+
+  Process {
+    id: pushProcess
+    onExited: {
+      if (!root.pushAgain) return
+      root.pushAgain = false
+      root.push()
+    }
+  }
 
   Timer {
     running: root.enabled
     repeat: true
     interval: Math.max(16, Math.round(1000 / Math.max(1, root.fps)))
-    onTriggered: root.frame = (root.frame + 1) % 100000
+    onTriggered: root.odd = !root.odd
   }
 
   Variants {
@@ -32,8 +57,9 @@ Scope {
         required property var modelData
 
         screen: modelData
-        visible: root.enabled
-        anchors { top: true; bottom: true; left: true; right: true }
+        anchors { top: true; left: true }
+        implicitWidth: 1
+        implicitHeight: 1
         color: "transparent"
         surfaceFormat.opaque: false
         exclusionMode: ExclusionMode.Ignore
@@ -42,15 +68,12 @@ Scope {
         WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
         mask: Region {}
 
-        ShaderEffect {
-          anchors.fill: parent
-          property real time: root.frame
-          property real grain: root.grain
-          property real intensity: root.intensity
-          property real mono: root.mono ? 1.0 : 0.0
-          property size resolution: Qt.size(width, height)
-          blending: true
-          fragmentShader: Qt.resolvedUrl("../shaders/snow.frag.qsb")
+        // Moves outside the window: forces a new frame without drawing a pixel.
+        Rectangle {
+          x: root.odd ? 2 : 3
+          width: 1
+          height: 1
+          color: "black"
         }
       }
     }
