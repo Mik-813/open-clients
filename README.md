@@ -232,7 +232,8 @@ Tray and slot/taskbar keys (`SUPER + [ / ]`, `SUPER + \`, `SUPER + Tab`,
   wraps).
 - `Enter/Right/L/Space` - trigger the row, or enter its submenu.
 - `Left/H/Backspace` - back out of a submenu; closes the menu at the top level.
-- `Escape`, `SUPER + \`, or any other key - close the menu.
+- `Escape`, `SUPER + \`, or any other key - close the menu. Mouse clicks and
+  the wheel go to the menu as usual.
 
 IPC: `trayPrev`, `trayNext`, `openTrayMenu`, `activateTraySelection`,
 `sendSelectedToTray`, `sendActiveToTray`, `restoreFromTray <address>`,
