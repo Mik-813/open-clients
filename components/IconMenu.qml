@@ -60,7 +60,7 @@ PanelWindow {
 
   function choose() {
     choosing = true
-    focusTimer.restart()
+    takeFocus()
   }
 
   function pick(candidate) {
@@ -112,12 +112,25 @@ PanelWindow {
   onMenuOpenChanged: Qt.callLater(syncShown)
   function syncShown() {
     shown = menuOpen
-    if (shown) focusTimer.restart()
+    if (shown) takeFocus()
+  }
+
+  // Exclusive for a moment, then OnDemand, as in Omarchy's KeyboardPanel.
+  // OnDemand alone doesn't always bring the keyboard here, and staying
+  // Exclusive would swallow every click outside the menu.
+  property bool focusPrimed: false
+  function takeFocus() {
+    focusPrimed = false
+    focusTimer.restart()
   }
   Timer {
     id: focusTimer
-    interval: 30
-    onTriggered: root.choosing ? searchInput.forceActiveFocus() : chooseRow.forceActiveFocus()
+    interval: 75
+    onTriggered: {
+      root.focusPrimed = true
+      if (root.choosing) searchInput.forceActiveFocus()
+      else chooseRow.forceActiveFocus()
+    }
   }
 
   visible: shown
@@ -132,8 +145,8 @@ PanelWindow {
   exclusiveZone: 0
   WlrLayershell.namespace: "mik-open-clients-icon-menu"
   WlrLayershell.layer: WlrLayer.Overlay
-  // OnDemand, not Exclusive: an exclusive layer swallows every click outside it.
-  WlrLayershell.keyboardFocus: shown ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
+  WlrLayershell.keyboardFocus: !shown ? WlrKeyboardFocus.None
+    : focusPrimed ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.Exclusive
 
   // Presses on the sidebar are handled there; any other outside click closes.
   HyprlandFocusGrab {
