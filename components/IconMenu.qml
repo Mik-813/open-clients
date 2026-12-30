@@ -170,10 +170,11 @@ PanelWindow {
     width: parent ? parent.width : 0
     height: Style.space(32)
     radius: Style.cornerRadius
-    color: actionMouse.containsMouse || activeFocus ? Style.hoverFillFor(Color.bar.text, Color.accent, Color.urgent) : "transparent"
+    color: actionHover.hovered || activeFocus ? Style.hoverFillFor(Color.bar.text, Color.accent, Color.urgent) : "transparent"
     Keys.onReturnPressed: triggered()
     Keys.onEnterPressed: triggered()
     Keys.onSpacePressed: triggered()
+    HoverHandler { id: actionHover }
     Label {
       anchors { fill: parent; leftMargin: Style.space(8); rightMargin: Style.space(8) }
       verticalAlignment: Text.AlignVCenter
