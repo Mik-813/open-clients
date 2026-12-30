@@ -12,6 +12,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from collections import Counter
 from pathlib import Path
 
@@ -232,6 +233,9 @@ class IconCache:
         }
         self.background = background
         self.normalize = normalize
+        # Part of the image names. A refresh changes it, so every image is drawn again
+        # under a new path, which also makes the taskbar reload it.
+        self.revision = ""
         self.entries = {kind: self._read(kind) for kind in self.dirs}
 
     def _index_path(self, kind):
@@ -291,16 +295,25 @@ class IconCache:
     def _make_image(self, entry, kind):
         use_light = self.background == "light" and entry.get("lightSource")
         source = entry["lightSource"] if use_light else entry["source"]
-        identity = f"{source}\0{os.stat(source).st_mtime_ns}"
+        identity = f"{source}\0{os.stat(source).st_mtime_ns}\0{self.revision}"
         name = hashlib.sha256(identity.encode()).hexdigest()[:24] + ".png"
         image = self.dirs[kind] / "icons" / name
         if not image.is_file():
             self.normalize(source, image)
         return image
 
-    def clear_automatic(self):
-        self.entries["automatic"] = {}
+    def replace_automatic(self, entries):
+        self.entries["automatic"] = entries
         self._write("automatic")
+
+    def redraw_picks(self, broken):
+        """Draws the images of hand picks again when they are missing or listed as broken."""
+        for entry in self.entries["picked"].values():
+            if Path(entry["image"]).is_file() and entry["image"] not in broken:
+                continue
+            with contextlib.suppress(OSError, subprocess.CalledProcessError):
+                entry["image"] = str(self._make_image(entry, "picked"))
+                self._write("picked")
 
     def remove_pick(self, key):
         if self.entries["picked"].pop(key, None) is None:
@@ -334,6 +347,21 @@ class IconCache:
                     path.unlink(missing_ok=True)
 
 
+def store_best_icon(client, key, cache, catalog, launchers):
+    """Caches the best usable icon; raises when there are matches but none can be drawn."""
+    error = None
+    for candidate in rank_candidates(client, catalog, launchers):
+        if not candidate["acceptable"]:
+            break
+        try:
+            return cache.store(key, candidate, light_twin=catalog.twins.get(candidate["source"], ""))
+        except (OSError, subprocess.CalledProcessError) as failure:
+            error = failure
+    if error:
+        raise error
+    return None
+
+
 def find_icons(clients, cache, make_catalog, get_launchers):
     """Finds and caches icons for the clients that have none; returns the icons by client key."""
     result = {}
@@ -349,15 +377,38 @@ def find_icons(clients, cache, make_catalog, get_launchers):
         if catalog is None:
             catalog = make_catalog()
             launchers = get_launchers(catalog.index)
-        for candidate in rank_candidates(client, catalog, launchers):
-            if not candidate["acceptable"]:
-                break
-            try:
-                result[key] = cache.store(key, candidate, light_twin=catalog.twins.get(candidate["source"], ""))
-                break
-            except (OSError, subprocess.CalledProcessError):
-                continue
+        with contextlib.suppress(OSError, subprocess.CalledProcessError):
+            entry = store_best_icon(client, key, cache, catalog, launchers)
+            if entry:
+                result[key] = entry
     return result
+
+
+def refresh_icons(clients, cache, make_catalog, get_launchers, broken=()):
+    """Forgets the automatic icons and finds those of the clients again; returns all icons.
+
+    An old icon is kept only when its replacement cannot be drawn. Old images stay on
+    disk until the next load, because the taskbar shows them until this is done.
+    """
+    catalog = make_catalog()
+    launchers = get_launchers(catalog.index)
+    previous = cache.entries["automatic"]
+    kept = {}
+    cache.revision = str(time.time_ns())
+    cache.redraw_picks(broken)
+    cache.replace_automatic({})
+    for client in clients:
+        key = client_key(client)
+        if not key or key in cache.visible():
+            continue
+        try:
+            store_best_icon(client, key, cache, catalog, launchers)
+        except (OSError, subprocess.CalledProcessError):
+            if key in previous:
+                kept[key] = previous[key]
+    if kept:
+        cache.replace_automatic({**kept, **cache.entries["automatic"]})
+    return cache.visible()
 
 
 def default_catalog():
@@ -395,9 +446,10 @@ def main(argv=None):
         if command == "find":
             return print_json({"icons": find_icons(
                 request.get("clients") or [], cache, default_catalog, load_launchers)})
-        if command == "clear-automatic":
-            cache.clear_automatic()
-            return print_json({"icons": cache.visible()})
+        if command == "refresh":
+            return print_json({"icons": refresh_icons(
+                request.get("clients") or [], cache, default_catalog, load_launchers,
+                request.get("broken") or [])})
         key = client_key(request)
         if command == "unpick" and key:
             cache.remove_pick(key)
