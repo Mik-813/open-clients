@@ -31,6 +31,21 @@ test("a provisional client takes a cached icon only when its class has just one"
   assert.equal(icons.iconEntry(one, { ...client, provisional: false }), null)
 })
 
+test("a refresh replaces what it searched and keeps the rest until it is searched too", () => {
+  const entry = (image, kind = "automatic") => ({ image, kind })
+  const shown = { "a|": entry("/a1"), "gone|": entry("/g1"), "new|": entry("/n1"), "pick|": entry("/p1", "picked") }
+  const refreshed = icons.mergeIcons(shown, { "a|": entry("/a2"), "pick|": entry("/p1", "picked") },
+    [{ class: "a" }, { class: "gone" }, { class: "pick" }], true)
+
+  assert.deepEqual(plain(refreshed), {
+    "a|": entry("/a2"), "new|": { ...entry("/n1"), outdated: true }, "pick|": entry("/p1", "picked")
+  })
+  const searched = icons.mergeIcons(refreshed, { "new|": entry("/n2") }, [{ class: "new" }], false)
+  assert.deepEqual(plain(searched["new|"]), entry("/n2"))
+  assert.equal(icons.mergeIcons(refreshed, {}, [{ class: "new" }], false)["new|"], undefined)
+  assert.equal(icons.mergeIcons(shown, {}, [{ class: "a" }], false)["a|"].image, "/a1")
+})
+
 test("a client is searched again when its class, title or launcher changes", () => {
   const client = { address: "0x1", class: "app", initialClass: "app", title: "One", workspace: { id: 1 } }
   const record = (value, time, launcher) => icons.searchRecord(icons.searchRequest(value, launcher), time)

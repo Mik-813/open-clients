@@ -257,6 +257,11 @@ each client is looked up once and later loads read the cache:
 - `~/.local/state/omarchy/open-clients/picked-icons.json` - icons set by hand
   with `setDesktopIcon`; these always win.
 
+**Refresh icons** in the settings window finds the automatic icons again, for
+example after installing an icon theme, and keeps the ones set by hand. The old
+icons stay visible until the new ones are ready, or if the refresh fails. An app
+that no longer has a match gets the generic icon.
+
 Icons set by hand in older versions (`desktop-icons.json`) are not imported.
 
 IPC:

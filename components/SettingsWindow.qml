@@ -131,6 +131,28 @@ OverlayWindow {
             onReleased: function(v) { window.setTimeout(v) }
           }
         }
+
+        Button {
+          text: "Refresh icons"
+          iconText: "󰑐"
+          iconSpinning: window.service.iconsRefreshing
+          focusable: true
+          bordered: true
+          foreground: window.foreground
+          onClicked: window.service.refreshIcons()
+        }
+
+        Text {
+          width: parent.width
+          text: window.service.iconRefreshFailed
+            ? "The icons could not be refreshed. The old ones are still in use."
+            : "Finds all app icons again, except the ones you picked."
+          wrapMode: Text.WordWrap
+          color: window.foreground
+          opacity: 0.7
+          font.family: Style.font.family
+          font.pixelSize: Style.font.bodySmall
+        }
       }
     }
   }

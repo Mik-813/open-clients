@@ -294,6 +294,10 @@ Item {
   property var launchersByAddress: ({})
   property var iconCommands: []
   property var activeIconCommand: null
+  readonly property bool iconsRefreshing: [activeIconCommand].concat(iconCommands).some(function(command) {
+    return command && command.name === "refresh"
+  })
+  property bool iconRefreshFailed: false
   property var failedImages: ({})
   property var imagesToRestore: []
   // Maps normalized window address -> provisional launch record matched at openwindow.
@@ -338,7 +342,8 @@ Item {
     var delays = []
     var now = Date.now()
     clients.concat(trayClients).forEach(function(client) {
-      if (client.provisional || ClientIcons.iconEntry(iconsByKey, client)) return
+      var entry = ClientIcons.iconEntry(iconsByKey, client)
+      if (client.provisional || entry && !entry.outdated) return
       var address = normalizeAddress(client.address)
       var request = ClientIcons.searchRequest(client, launchersByAddress[address])
       var record = ClientIcons.searchRecord(request, now)
@@ -355,6 +360,18 @@ Item {
       iconRetryTimer.start()
     }
     if (requests.length) runIconCommand("find", { clients: requests }, addresses)
+  }
+
+  // Finds every icon again except the hand-picked ones. The current icons stay until then.
+  function refreshIcons() {
+    if (iconsRefreshing) return
+    iconRefreshFailed = false
+    var searchable = clients.concat(trayClients).filter(function(client) { return !client.provisional })
+    var addresses = searchable.map(function(client) { return normalizeAddress(client.address) })
+    var requests = searchable.map(function(client, index) {
+      return ClientIcons.searchRequest(client, launchersByAddress[addresses[index]])
+    })
+    runIconCommand("refresh", { clients: requests, broken: Object.keys(failedImages) }, addresses)
   }
 
   // Searches the latest title once the wait is over, even if nothing else happens.
@@ -383,9 +400,11 @@ Item {
     activeIconCommand = null
     var icons = null
     try { icons = JSON.parse(raw).icons } catch (error) {}
+    var refresh = command.name === "refresh"
     if (icons) {
-      var partial = command.name === "find" || command.name === "pick"
-      iconsByKey = partial ? Object.assign({}, iconsByKey, icons) : icons
+      var partial = refresh || command.name === "find" || command.name === "pick"
+      iconsByKey = partial
+        ? ClientIcons.mergeIcons(iconsByKey, icons, command.request.clients || [], refresh) : icons
     }
     if (command.addresses.length) {
       var misses = Object.assign({}, iconMisses)
@@ -395,6 +414,13 @@ Item {
     if (command.name !== "find") {
       if (command.name === "load") iconsLoaded = true
       iconSearches = ({})
+    }
+    if (refresh) {
+      iconRefreshFailed = !icons
+      if (icons) failedImages = ({})
+      command.addresses.forEach(function(address, index) {
+        iconSearches[address] = ClientIcons.searchRecord(command.request.clients[index], Date.now())
+      })
     }
     findMissingIcons()
     startIconCommand()
