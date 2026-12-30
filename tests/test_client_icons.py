@@ -52,6 +52,9 @@ class ClientIconsTests(unittest.TestCase):
     def find(self, cache, *clients, launchers=()):
         return client_icons.find_icons(clients, cache, self.catalog, lambda index: launchers)
 
+    def refresh(self, cache, *clients, broken=()):
+        return client_icons.refresh_icons(clients, cache, self.catalog, lambda index: (), broken)
+
     def best(self, cls, catalog=None, launchers=(), **fields):
         ranked = client_icons.rank_candidates({"class": cls, **fields}, catalog or self.catalog(), launchers)
         return ranked[0]["name"] if ranked and ranked[0]["acceptable"] else None
@@ -143,13 +146,50 @@ class ClientIconsTests(unittest.TestCase):
         self.cache().store("zed|", pick, kind="picked")
         self.assertEqual(self.cache().visible()["zed|"]["name"], "discord")
 
-        self.cache().clear_automatic()
+        shown = self.refresh(self.cache(), {"class": "zed"})
+        self.assertEqual((shown["zed|"]["name"], shown["zed|"]["kind"]), ("discord", "picked"))
         refreshed = self.cache()
         refreshed.tidy()
         self.assertEqual({key: entry["name"] for key, entry in refreshed.visible().items()}, {"zed|": "discord"})
 
         self.assertTrue(refreshed.remove_pick("zed|"))
         self.assertEqual(self.cache().visible(), {})
+
+    def test_refresh_draws_a_changed_picture_under_a_new_path(self):
+        client = {"class": "zed"}
+        old = self.find(self.cache(), client)["zed|"]["image"]
+        new = self.refresh(self.cache(), client)["zed|"]["image"]
+        self.assertNotEqual(new, old)
+        self.assertEqual(self.normalized, ["zed.svg", "zed.svg"])
+        self.assertTrue(Path(old).is_file(), "the taskbar still shows it")
+
+        self.cache().tidy()
+        self.assertFalse(Path(old).exists())
+        self.assertTrue(Path(new).is_file())
+
+    def test_refresh_forgets_an_icon_without_a_match(self):
+        self.find(self.cache(), {"class": "zed"}, {"class": "foot"})
+        (self.icons_dir / "zed.svg").unlink()
+        self.assertEqual(list(self.refresh(self.cache(), {"class": "zed"}, {"class": "foot"})), ["foot|"])
+
+    def test_refresh_keeps_an_icon_that_cannot_be_drawn_again(self):
+        old = self.find(self.cache(), {"class": "zed"})
+        cache = self.cache()
+        cache.normalize = mock.Mock(side_effect=OSError)
+        self.assertEqual(self.refresh(cache, {"class": "zed"}), old)
+        self.assertEqual(self.cache().visible(), old)
+
+    def test_refresh_that_cannot_read_the_icons_changes_nothing(self):
+        old = self.find(self.cache(), {"class": "zed"})
+        with mock.patch.object(self, "catalog", side_effect=OSError), self.assertRaises(OSError):
+            self.refresh(self.cache(), {"class": "zed"})
+        self.assertEqual(self.cache().visible(), old)
+
+    def test_refresh_draws_a_broken_hand_pick_again(self):
+        pick = {"name": "discord", "source": str(self.icons_dir / "discord.svg"), "score": 1.0}
+        broken = self.cache().store("zed|", pick, kind="picked")["image"]
+        self.assertEqual(self.refresh(self.cache())["zed|"]["image"], broken)
+        self.assertNotEqual(self.refresh(self.cache(), broken=[broken])["zed|"]["image"], broken)
 
     def test_missing_image_is_restored_or_forgotten(self):
         found = self.find(self.cache(), {"class": "zed"}, {"class": "foot"})

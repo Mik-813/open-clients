@@ -266,6 +266,11 @@ down arrows and press Enter. It is trimmed and scaled like the others, shown at
 once and kept for later launches, for every window with the same `class` and
 `initialClass`. **Use automatic icon** undoes the choice.
 
+**Refresh icons** in the settings window finds the automatic icons again, for
+example after installing an icon theme, and keeps the ones set by hand. The old
+icons stay visible until the new ones are ready, or if the refresh fails. An app
+that no longer has a match gets the generic icon.
+
 Icons set by hand in older versions (`desktop-icons.json`) are not imported.
 
 IPC:
