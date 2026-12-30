@@ -295,6 +295,7 @@ Item {
   property var iconCommands: []
   property var activeIconCommand: null
   property var failedImages: ({})
+  property var imagesToRestore: []
   // Maps normalized window address -> provisional launch record matched at openwindow.
   property var pendingDesktopByAddress: ({})
   // Tracks already-seen window addresses and probed PIDs across hyprctl refreshes.
@@ -406,14 +407,22 @@ Item {
     onExited: root.finishIconCommand(clientIconsOut.text)
   }
 
-  // The cached image is gone: drop it and let "load" restore it, once per image.
+  // A cached image is gone. Several can fail at once, so they are restored together,
+  // and each image only once, so a broken one cannot cause endless reloads.
   function handleIconFailed(client) {
     var entry = ClientIcons.iconEntry(iconsByKey, client)
     if (!entry || failedImages[entry.image]) return
     failedImages[entry.image] = true
+    imagesToRestore.push(entry.image)
+    Qt.callLater(restoreFailedIcons)
+  }
+
+  // Dropping the entries first makes the images reload, as their paths stay the same.
+  function restoreFailedIcons() {
     var next = ({})
     for (var key in iconsByKey)
-      if (iconsByKey[key].image !== entry.image) next[key] = iconsByKey[key]
+      if (imagesToRestore.indexOf(iconsByKey[key].image) < 0) next[key] = iconsByKey[key]
+    imagesToRestore = []
     iconsByKey = next
     runIconCommand("load", {})
   }
@@ -1985,7 +1994,7 @@ Item {
                           width: clientRow.height
                           height: clientRow.height
                           source: root.iconSourceFor(clientRow.client)
-                          onFailed: Qt.callLater(root.handleIconFailed, clientRow.client)
+                          onFailed: root.handleIconFailed(clientRow.client)
                         }
                         Text {
                           anchors.left: iconTile.right
@@ -2058,7 +2067,7 @@ Item {
           onRestoreClient: function(address) { root.restoreFromTray(address) }
           clientTitle: root.titleFor
           clientIconSource: root.iconSourceFor
-          onIconFailed: function(client) { Qt.callLater(root.handleIconFailed, client) }
+          onIconFailed: function(client) { root.handleIconFailed(client) }
           Connections {
             target: root
             function onTrayActivateRequested(ws, index) { if (ws === panel.panelWs) traySlot.activateEntry(index) }
