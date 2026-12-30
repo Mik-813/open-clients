@@ -1936,7 +1936,9 @@ Item {
                 required property int index
                 readonly property var rows: root.rowsForSlot(panel.panelWs, index)
                 readonly property real rowHeight: Style.space(46)
-                height: Math.max(Style.space(58), rowHeight * Math.max(1, rows.length) + Style.space(12))
+                readonly property real rowGap: Style.space(4)
+                height: Math.max(Style.space(58), rowHeight * Math.max(1, rows.length)
+                  + rowGap * Math.max(0, rows.length - 1) + Style.space(12))
                 width: parent.width
                 readonly property bool isSelected: panel.selectedSlot === index
                 readonly property bool isPinned: {
@@ -2029,7 +2031,7 @@ Item {
                   Column {
                     width: parent.width - slotNumber.width - parent.spacing
                     anchors.verticalCenter: parent.verticalCenter
-                    spacing: Style.space(0)
+                    spacing: slot.rows.length > 1 ? slot.rowGap : 0
                     Text {
                       visible: !slot.rows.length
                       width: parent.width

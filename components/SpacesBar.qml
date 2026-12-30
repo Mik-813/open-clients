@@ -183,9 +183,9 @@ Column {
     id: spacesBox
     anchors.horizontalCenter: parent.horizontalCenter
     width: parent.width - Style.space(16)
-    height: Style.space(26)
+    height: Style.space(28)
 
-    readonly property int rowHeight: Style.space(26)
+    readonly property int rowHeight: Style.space(28)
     readonly property int gap: Style.space(4)
     readonly property int tabPad: Style.space(8)
     // The "+" sits absolutely at the left edge; the same inset on both sides
@@ -206,7 +206,7 @@ Column {
       }
 
       var inset = spacesBox.sideInset
-      var avail = Math.max(Style.space(26), spacesBox.width - inset * 2)
+      var avail = Math.max(spacesBox.rowHeight, spacesBox.width - inset * 2)
       var gap = spacesBox.gap
       var n = widths.length
       var rowWidth = function(start, end) {
