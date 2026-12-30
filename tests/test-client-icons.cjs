@@ -7,239 +7,53 @@ const source = fs.readFileSync(new URL("../lib/ClientIcons.js", `file://${__dirn
 const icons = {}
 vm.runInNewContext(source.replace(/^\.pragma library\s*/, ""), icons)
 
-test("resolves and caches application icons by client class", () => {
-  const entries = [{ id: "org.example.Editor.desktop", name: "Editor", icon: "editor-icon" }]
-  let lookups = 0
-  const resolve = (name) => { lookups++; return `image://${name}` }
-  const client = { class: "org.example.editor", initialClass: "other" }
+const plain = (value) => JSON.parse(JSON.stringify(value))
+const lower = (address) => String(address).toLowerCase()
 
-  assert.equal(icons.sourceFor(client, entries, resolve), "image://editor-icon")
-  const lookupsAfterResolution = lookups
-  assert.equal(icons.sourceFor(client, entries, resolve), "image://editor-icon")
-  assert.equal(lookups, lookupsAfterResolution)
+test("uses the cached icon of the client's class and initialClass", () => {
+  const cache = { "foot|foot": { image: "/cache/my icons/foot#1.png" } }
+  const entry = icons.iconEntry(cache, { class: "foot", initialClass: "foot" })
+
+  assert.equal(icons.imageUrl(entry), "file:///cache/my%20icons/foot%231.png")
+  assert.equal(icons.iconEntry(cache, { class: "foot", initialClass: "other" }), null)
+  assert.equal(icons.iconEntry(cache, { class: "", initialClass: "" }), null)
+  assert.equal(icons.iconEntry(cache, { class: "constructor", initialClass: "" }), null)
+  assert.equal(icons.imageUrl(null), "")
 })
 
-test("matches desktop entries by case-insensitive ID, name, and icon aliases", () => {
-  const entries = [{ id: "YouTube.desktop", name: "YouTube", icon: "youtube" }]
-  const resolve = (name) => name === "youtube" ? "/usr/share/icons/hicolor/256x256/apps/youtube.png" : ""
+test("a provisional client takes a cached icon only when its class has just one", () => {
+  const client = { class: "Code", initialClass: "Code", provisional: true }
+  const one = { "Code|code-url-handler": { image: "/a.png" } }
+  const two = { ...one, "Code|code-insiders": { image: "/b.png" } }
 
-  assert.equal(icons.sourceFor({ class: "youtube-app", initialClass: "" }, entries, resolve),
-    "/usr/share/icons/hicolor/256x256/apps/youtube.png")
+  assert.equal(icons.iconEntry(one, client).image, "/a.png")
+  assert.equal(icons.iconEntry(two, client), null)
+  assert.equal(icons.iconEntry(one, { ...client, provisional: false }), null)
 })
 
-test("prefers the shortest matching desktop icon identifier", () => {
-  const entries = [
-    { id: "com.github.PintaProject.Pinta.desktop", name: "Pinta", icon: "com.github.PintaProject.Pinta" },
-    { id: "github-copilot.desktop", name: "GitHub Copilot", icon: "github" }
-  ]
-  const resolve = (name) => `/icons/${name}.png`
+test("a client is searched again when its class, title or launcher changes", () => {
+  const client = { address: "0x1", class: "app", initialClass: "app", title: "One", workspace: { id: 1 } }
+  const record = (value, time, launcher) => icons.searchRecord(icons.searchRequest(value, launcher), time)
+  const delay = (value, time, launcher) => icons.searchDelay(record(client, 1000), record(value, time, launcher), 500)
 
-  assert.equal(icons.sourceFor({ class: "github-copilot", initialClass: "" }, entries, resolve),
-    "/icons/github.png")
+  assert.equal(icons.searchDelay(undefined, record(client, 1000), 500), 0)
+  assert.equal(delay({ ...client, workspace: { id: 2 }, pid: 7 }, 9000), -1)
+  assert.equal(delay({ ...client, title: "Two" }, 1100), 400)
+  assert.equal(delay({ ...client, title: "Two" }, 1500), 0)
+  assert.equal(delay({ ...client, title: "Two" }, 900), 0, "the clock was set back")
+  assert.equal(delay({ ...client, class: "other" }, 1100), 0)
+  assert.equal(delay(client, 1100, { icon: "app-icon" }), 0)
 })
 
-test("tries normalized app ID variations before generic fallbacks", () => {
-  const calls = []
-  const resolve = (name) => {
-    calls.push(name)
-    return name === "youtube" ? "/usr/share/icons/hicolor/48x48/apps/youtube.png" : ""
-  }
+test("title updates keep the same object until a title changes", () => {
+  const clients = [{ address: "0xA", title: "One" }, { address: "0xB", title: "Two" }]
+  const first = icons.updatedTitles({}, clients, lower)
 
-  assert.equal(icons.sourceFor({ class: "org.chromium.youtube", initialClass: "" }, [], resolve),
-    "/usr/share/icons/hicolor/48x48/apps/youtube.png")
-  assert.ok(calls.includes("youtube"))
-})
-
-test("keeps cropped icon sources in the class cache across client snapshots", () => {
-  const client = { class: "zed", initialClass: "zed" }
-  const entries = [{ id: "zed.desktop", name: "Zed", icon: "zed" }]
-  const resolve = (name) => `/icons/${name}.png`
-
-  const original = icons.sourceFor(client, entries, resolve)
-  icons.setCropped(client, original, "/cache/zed-cropped.png")
-
-  assert.equal(icons.sourceFor(client, entries, resolve), "/cache/zed-cropped.png")
-})
-
-test("normalizes local icon sources and builds crop-cache commands", () => {
-  const home = "/home/test"
-  const sourcePath = "/usr/share/icons/editor.png"
-
-  assert.equal(icons.localPath("file:///usr/share/icons/editor.png"), sourcePath)
-  assert.equal(icons.localPath("application-icon"), "")
-  assert.equal(icons.shouldCrop(sourcePath, home), true)
-  assert.equal(icons.shouldCrop(`${home}/.cache/omarchy/open-clients/icons/cached.png`, home), false)
-  assert.deepEqual(JSON.parse(JSON.stringify(icons.cropCommand(sourcePath, home))), [
-    `${home}/.config/omarchy/plugins/mik.open-clients/scripts/crop-icon.py`,
-    sourcePath,
-    icons.cachedPath(sourcePath, home)
-  ])
-})
-
-test("retries resolving fallback icons on client title update and caches the resolved icon", () => {
-  const client = { class: "webapp-custom", initialClass: "", title: "New Tab - Chromium" }
-  const entries = []
-  let lookups = 0
-  const resolve = (name) => {
-    lookups++
-    if (name === "google-gemini") return "/usr/share/icons/hicolor/512x512/apps/google-gemini.png"
-    return ""
-  }
-
-  // 1. Initial lookup with unmatching title: falls back to default icon
-  const initialIcon = icons.sourceFor(client, entries, resolve)
-  assert.equal(initialIcon, "image://icon/application-x-executable")
-
-  // 2. Client title updates to Gemini
-  client.title = "Gemini"
-  const resolvedIcon = icons.sourceFor(client, entries, resolve)
-  assert.equal(resolvedIcon, "/usr/share/icons/hicolor/512x512/apps/google-gemini.png")
-
-  // 3. Subsequent calls return cached resolved icon without re-searching
-  const lookupsAfterResolved = lookups
-  const cachedIcon = icons.sourceFor(client, entries, resolve)
-  assert.equal(cachedIcon, "/usr/share/icons/hicolor/512x512/apps/google-gemini.png")
-  assert.equal(lookups, lookupsAfterResolved)
-})
-
-
-test("generic tokens like 'google' do not partially match unrelated desktop entries", () => {
-  const entries = [{ id: "Google Maps.desktop", name: "Google Maps", icon: "google-maps" }]
-  const resolve = (name) => {
-    if (name === "google-maps") return "/icons/google-maps.png"
-    if (name === "gemini") return "/icons/gemini.png"
-    return ""
-  }
-  const gemini = { class: "chrome-gemini.google.com__-Default", initialClass: "chrome-gemini.google.com__-Default",
-    title: "Chat - Google Gemini" }
-  assert.equal(icons.sourceFor(gemini, entries, resolve), "/icons/gemini.png")
-
-  const maps = { class: "chrome-maps.google.com__-Default", initialClass: "chrome-maps.google.com__-Default", title: "Google Maps" }
-  assert.equal(icons.sourceFor(maps, entries, resolve), "/icons/google-maps.png")
-})
-
-test("desktop entry icon has highest priority and overwrites cached and cropped icons", () => {
-  icons.resetState()
-  const client = { class: "MyApp", initialClass: "my-app-init", title: "My App" }
-  const entries = [{ id: "myapp.desktop", name: "MyApp", icon: "heuristic-icon" }]
-  const resolve = (name) => `/icons/${name}.png`
-
-  // First, heuristic resolution + crop populates both iconCache and croppedByKey.
-  const heuristic = icons.sourceFor(client, entries, resolve)
-  assert.equal(heuristic, "/icons/heuristic-icon.png")
-  assert.equal(icons.setCropped(client, heuristic, "/cache/heuristic-cropped.png"), true)
-  assert.equal(icons.sourceFor(client, entries, resolve), "/cache/heuristic-cropped.png")
-
-  // Now the .desktop launch provides the authoritative icon -> overwrites cache & crop immediately.
-  assert.equal(
-    icons.setDesktopIcon(client, "desktop-brand", {
-      iconFile: "/usr/share/icons/hicolor/scalable/apps/desktop-brand.svg",
-      desktopId: "myapp-custom.desktop",
-      desktopPath: "/home/test/.local/share/applications/myapp-custom.desktop",
-      updatedAt: 1700000000000
-    }),
-    true
-  )
-  assert.equal(
-    icons.sourceFor(client, entries, resolve),
-    "/usr/share/icons/hicolor/scalable/apps/desktop-brand.svg"
-  )
-
-  // Subsequent cropping of the desktop icon is retained until overwritten again.
-  assert.equal(
-    icons.setCropped(client, "/usr/share/icons/hicolor/scalable/apps/desktop-brand.svg", "/cache/desktop-cropped.png"),
-    true
-  )
-  assert.equal(icons.sourceFor(client, entries, resolve), "/cache/desktop-cropped.png")
-
-  // Re-launching from a different .desktop entry overwrites again (and invalidates old crop).
-  assert.equal(
-    icons.setDesktopIcon(client, "/opt/custom/new-icon.png", {
-      desktopId: "myapp-v2.desktop",
-      updatedAt: 1700000005000
-    }),
-    true
-  )
-  assert.equal(icons.sourceFor(client, entries, resolve), "/opt/custom/new-icon.png")
-})
-
-test("desktop icons persist via export/load and survive restart without clobbering newer in-memory bindings", () => {
-  icons.resetState()
-  const client = { class: "Discord", initialClass: "chrome-discord.com__channels_@me-Default" }
-  icons.setDesktopIcon(client, "omarchy-discord", {
-    iconFile: "/home/test/.local/share/icons/hicolor/scalable/apps/omarchy-discord.svg",
-    desktopId: "Discord.desktop",
-    desktopPath: "/home/test/.local/share/applications/Discord.desktop",
-    updatedAt: 1700000001000
-  })
-
-  const serialized = icons.exportDesktopIcons()
-  const parsed = JSON.parse(serialized)
-  assert.equal(parsed.version, 1)
-  assert.equal(parsed.icons["Discord|chrome-discord.com__channels_@me-Default"].icon, "omarchy-discord")
-
-  // Simulate fresh shell startup where an early launch arrived before disk load finished.
-  icons.resetState()
-  icons.setDesktopIcon({ class: "FreshApp", initialClass: "fresh-init" }, "fresh-icon", {
-    iconFile: "/icons/fresh-icon.png",
-    desktopId: "fresh.desktop",
-    updatedAt: 1700000009000
-  })
-  // Also pre-record an updated entry for Discord before disk load finishes: disk must not overwrite it.
-  icons.setDesktopIcon(client, "newer-discord", {
-    iconFile: "/icons/newer-discord.png",
-    desktopId: "Discord2.desktop",
-    updatedAt: 1700000010000
-  })
-
-  icons.loadDesktopIcons(serialized)
-  assert.equal(icons.sourceFor(client, [], () => ""), "/icons/newer-discord.png")
-  assert.equal(icons.sourceFor({ class: "FreshApp", initialClass: "fresh-init" }, [], () => ""), "/icons/fresh-icon.png")
-
-  // Full cold reload picks up the persisted icon directly.
-  icons.resetState()
-  assert.equal(icons.loadDesktopIcons(serialized), 1)
-  assert.equal(
-    icons.sourceFor(client, [], () => ""),
-    "/home/test/.local/share/icons/hicolor/scalable/apps/omarchy-discord.svg"
-  )
-})
-
-test("broken persisted iconFile falls back to theme lookup of the stored desktop icon name", () => {
-  icons.resetState()
-  const client = { class: "AppImageTool", initialClass: "AppImageTool" }
-  icons.setDesktopIcon(client, "my-tool", {
-    iconFile: "/tmp/.mount_old/my-tool.png",
-    desktopId: "my-tool.desktop"
-  })
-  const resolve = (name) => name === "my-tool" ? "/usr/share/icons/hicolor/256x256/apps/my-tool.png" : ""
-
-  assert.equal(icons.sourceFor(client, [], resolve), "/tmp/.mount_old/my-tool.png")
-  assert.equal(icons.markBrokenFile("/tmp/.mount_old/my-tool.png"), true)
-  assert.equal(icons.sourceFor(client, [], resolve), "/usr/share/icons/hicolor/256x256/apps/my-tool.png")
-})
-
-test("clearDesktopIcon removes persisted binding and falls back to heuristic search", () => {
-  icons.resetState()
-  const client = { class: "zed", initialClass: "zed" }
-  const entries = [{ id: "zed.desktop", name: "Zed", icon: "zed" }]
-  const resolve = (name) => `/icons/${name}.png`
-
-  icons.setDesktopIcon(client, "custom-zed", { iconFile: "/custom/zed.svg" })
-  assert.equal(icons.sourceFor(client, entries, resolve), "/custom/zed.svg")
-
-  assert.equal(icons.clearDesktopIcon(client), true)
-  assert.equal(icons.clearDesktopIcon(client), false)
-  assert.equal(icons.sourceFor(client, entries, resolve), "/icons/zed.png")
-})
-
-test("provisional openwindow client reuses unique persisted desktop icon by class", () => {
-  icons.resetState()
-  icons.setDesktopIcon({ class: "Code", initialClass: "com.microsoft.VSCode" }, "vscode", {
-    iconFile: "/icons/vscode.svg"
-  })
-  const provisional = { class: "Code", initialClass: "Code", provisional: true }
-  assert.equal(icons.sourceFor(provisional, [], () => ""), "/icons/vscode.svg")
+  assert.deepEqual(plain(first), { "0xa": "One", "0xb": "Two" })
+  assert.equal(icons.updatedTitles(first, clients, lower), first)
+  clients[1].title = "Three"
+  assert.deepEqual(plain(icons.updatedTitles(first, clients, lower)), { "0xa": "One", "0xb": "Three" })
+  assert.deepEqual(plain(icons.updatedTitles(first, clients.slice(0, 1), lower)), { "0xa": "One" })
 })
 
 test("pending launch correlation matches by StartupWMClass, appId, execBin, and safe fallback", () => {

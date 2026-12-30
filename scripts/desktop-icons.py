@@ -711,19 +711,6 @@ def cmd_resolve_desktop(args):
     return 0
 
 
-def cmd_resolve_icon(args):
-    if not args:
-        print("{}")
-        return 2
-    icon_name = str(args[0] or "").strip()
-    if not icon_name:
-        print("{}")
-        return 2
-    resolved = IconIndex().resolve(icon_name)
-    print(json.dumps({"icon": icon_name, "iconFile": resolved}, separators=(",", ":")))
-    return 0
-
-
 def main(argv=None):
     args = sys.argv[1:] if argv is None else list(argv)
     if not args:
@@ -735,8 +722,6 @@ def main(argv=None):
         return cmd_probe_pids(args[1:])
     if subcmd == "resolve-desktop":
         return cmd_resolve_desktop(args[1:])
-    if subcmd == "resolve-icon":
-        return cmd_resolve_icon(args[1:])
     return 2
 
 

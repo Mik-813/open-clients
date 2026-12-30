@@ -1,4 +1,6 @@
 FROM node:22-alpine
-RUN apk add --no-cache lua5.4 python3 \
-  && ln -sf /usr/bin/lua5.4 /usr/local/bin/lua
+# qmltestrunner is taken out of the -dev package, which would add 1.7 GB.
+RUN apk add --no-cache lua5.4 python3 qt6-qtdeclarative \
+  && ln -sf /usr/bin/lua5.4 /usr/local/bin/lua \
+  && apk fetch --stdout qt6-qtdeclarative-dev | tar -xz -C / usr/lib/qt6/bin/qmltestrunner
 WORKDIR /work/repo

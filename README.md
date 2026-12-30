@@ -17,8 +17,8 @@ numbered slots and provides slot navigation, movement, and close actions.
   - `TraySlot.qml` - slot 0: system tray plus windows parked on `special:tray`, pinned under the slot list.
   - `SidebarDock.qml` - clock and settings gear docked at the bottom of the sidebar.
   - `SettingsWindow.qml` - taskbar mode and overlay timeout settings.
-- `lib/` - JavaScript helpers for slot operations, client icon lookup/cache, player source lookup, media artwork tint, visual snow state, per-display spaces, and taskbar modes.
-- `scripts/` - icon processing and `.desktop` launch attribution utilities (`crop-icon.py`, `desktop-icons.py`) plus offline Docker tool containers (`scripts/test/`, `scripts/lint/`).
+- `lib/` - JavaScript helpers for slot operations, client icon helpers, player source lookup, media artwork tint, visual snow state, per-display spaces, and taskbar modes.
+- `scripts/` - icon finder and cache (`client-icons.py`) and `.desktop` launch attribution (`desktop-icons.py`) plus offline Docker tool containers (`scripts/test/`, `scripts/lint/`).
 - `script/` + `run.sh` - modular project runner with interactive TUI for host setup/restoration, status, reload, lint, and tests (see `docs/runner.md`).
 - `layouts/` - Hyprland Lua files shipped alongside the plugin (`splitstack.lua`, post-toggles `hypr-setup.lua`, plugin `bindings.lua`, and `visual-snow.lua`).
 - `hooks/post-update.d/` - Omarchy post-update hook keeping `lua:splitstack` active after `omarchy update`.
@@ -241,15 +241,23 @@ IPC: `trayPrev`, `trayNext`, `openTrayMenu`, `activateTraySelection`,
 `trayClickOff <address>`, `trayMenuMove <1|-1>`, `trayMenuActivate`,
 `trayMenuBack`, `trayMenuClose`.
 
-### Client icons (`.desktop` priority)
+### Client icons
 
-When an application is launched from a `.desktop` entry (detected automatically
-from `wayland-wm-app-daemon` launches and `/proc/<pid>` `GIO_LAUNCHED_DESKTOP_FILE`
-environment metadata, or via IPC), the `.desktop` entry's `Icon=` takes highest
-priority over heuristic icon search, overwrites any previously cached/cropped
-icon for that `class|initialClass` pair, and persists permanently in
-`~/.local/state/omarchy/open-clients/desktop-icons.json`. Heuristic search is
-used only as a fallback when no `.desktop` icon has been recorded for a client.
+`scripts/client-icons.py` splits icon names and the client's `class` and
+`initialClass` into words, scores every icon by the words they share (rare words
+count more) and takes the best match if it is good enough. An app's own launcher
+counts as a strong hint, and the title is used only when the class finds nothing.
+A client without a match shows a generic icon and is searched again when its
+class or title changes, at most once every 10 seconds for title changes.
+
+Icons are trimmed and scaled to 128x128 (needs ImageMagick 7) and cached, so
+each client is looked up once and later loads read the cache:
+
+- `~/.cache/omarchy/open-clients/icons.json` - icons found automatically.
+- `~/.local/state/omarchy/open-clients/picked-icons.json` - icons set by hand
+  with `setDesktopIcon`; these always win.
+
+Icons set by hand in older versions (`desktop-icons.json`) are not imported.
 
 IPC:
 
