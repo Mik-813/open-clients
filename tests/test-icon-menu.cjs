@@ -67,3 +67,12 @@ test("the keyboard selection stays inside the list", () => {
   assert.equal(menu.movedIndex(1, -4, 10), 0)
   assert.equal(menu.movedIndex(-1, 1, 0), -1)
 })
+
+// Hyprland drops the menu's focus grab when its layer turns Exclusive, and a
+// dropped grab closes the menu. The sandbox compositor has no such grab.
+test("the menu never asks for exclusive keyboard focus", () => {
+  const qml = fs.readFileSync(new URL("../components/IconMenu.qml", `file://${__dirname}/`), "utf8")
+
+  assert.match(qml, /WlrKeyboardFocus\.OnDemand/)
+  assert.doesNotMatch(qml, /WlrKeyboardFocus\.Exclusive/)
+})
