@@ -248,7 +248,7 @@ IPC: `trayPrev`, `trayNext`, `openTrayMenu`, `activateTraySelection`,
 count more) and takes the best match if it is good enough. An app's own launcher
 counts as a strong hint, and the title is used only when the class finds nothing.
 A client without a match shows a generic icon and is searched again when its
-class or title changes.
+class or title changes, at most once every 10 seconds for title changes.
 
 Icons are trimmed and scaled to 128x128 (needs ImageMagick 7) and cached, so
 each client is looked up once and later loads read the cache:

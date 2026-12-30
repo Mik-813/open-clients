@@ -280,6 +280,8 @@ Item {
 
   readonly property string desktopIconsScript: Quickshell.env("HOME") + "/.config/omarchy/plugins/mik.open-clients/scripts/desktop-icons.py"
   readonly property string clientIconsScript: Quickshell.env("HOME") + "/.config/omarchy/plugins/mik.open-clients/scripts/client-icons.py"
+  // Shortest time between two searches for a client whose title keeps changing.
+  readonly property int iconRetryInterval: 10000
   readonly property string iconBackground: bgLuminance > 0.5 ? "light" : "dark"
   onIconBackgroundChanged: runIconCommand("load", {})
   // Normalized icons by "class|initialClass", as printed by client-icons.py.
@@ -318,32 +320,46 @@ Item {
     var next = ClientIcons.updatedTitles(titlesByAddress, live, normalizeAddress)
     if (next === titlesByAddress) return
     titlesByAddress = next
-    var known = clients.concat(trayClients)
-    known.forEach(function(client) {
+    clients.concat(trayClients).forEach(function(client) {
       var title = next[normalizeAddress(client.address)]
       if (title !== undefined) client.title = title
     })
-    findMissingIcons(known)
+    findMissingIcons()
   }
 
   // One search at a time: finishIconCommand looks again for whatever changed meanwhile.
-  function findMissingIcons(candidates) {
+  function findMissingIcons() {
     var searching = activeIconCommand && activeIconCommand.name === "find"
       || iconCommands.some(function(command) { return command.name === "find" })
     if (!iconsLoaded || searching) return
     var requests = []
     var addresses = []
-    candidates.forEach(function(client) {
+    var delays = []
+    var now = Date.now()
+    clients.concat(trayClients).forEach(function(client) {
       if (client.provisional || ClientIcons.iconEntry(iconsByKey, client)) return
       var address = normalizeAddress(client.address)
       var request = ClientIcons.searchRequest(client, launchersByAddress[address])
-      var signature = ClientIcons.searchSignature(request)
-      if (iconSearches[address] === signature) return
-      iconSearches[address] = signature
+      var record = ClientIcons.searchRecord(request, now)
+      var delay = ClientIcons.searchDelay(iconSearches[address], record, iconRetryInterval)
+      if (delay > 0) delays.push(delay)
+      if (delay !== 0) return
+      iconSearches[address] = record
       requests.push(request)
       addresses.push(address)
     })
+    iconRetryTimer.stop()
+    if (delays.length) {
+      iconRetryTimer.interval = Math.min.apply(null, delays)
+      iconRetryTimer.start()
+    }
     if (requests.length) runIconCommand("find", { clients: requests }, addresses)
+  }
+
+  // Searches the latest title once the wait is over, even if nothing else happens.
+  Timer {
+    id: iconRetryTimer
+    onTriggered: root.findMissingIcons()
   }
 
   // Commands run one at a time, in order.
@@ -379,7 +395,7 @@ Item {
       if (command.name === "load") iconsLoaded = true
       iconSearches = ({})
     }
-    findMissingIcons(clients.concat(trayClients))
+    findMissingIcons()
     startIconCommand()
   }
 
@@ -406,7 +422,7 @@ Item {
   function offerLauncher(client, launch) {
     if (!launch || (!launch.icon && !launch.iconFile)) return
     launchersByAddress[normalizeAddress(client.address)] = launch
-    findMissingIcons([client])
+    findMissingIcons()
   }
 
   function applyDesktopLaunch(launch) {
@@ -1547,7 +1563,7 @@ Item {
 
     clients = visible
     trayClients = parked
-    findMissingIcons(live)
+    findMissingIcons()
     clampTrayHighlight()
 
     for (var ws in pinnedByWorkspace)

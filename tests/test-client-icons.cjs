@@ -31,14 +31,18 @@ test("a provisional client takes a cached icon only when its class has just one"
   assert.equal(icons.iconEntry(one, { ...client, provisional: false }), null)
 })
 
-test("a search request changes with the class, title or launcher only", () => {
+test("a client is searched again when its class, title or launcher changes", () => {
   const client = { address: "0x1", class: "app", initialClass: "app", title: "One", workspace: { id: 1 } }
-  const request = (value, launcher) => icons.searchSignature(icons.searchRequest(value, launcher))
+  const record = (value, time, launcher) => icons.searchRecord(icons.searchRequest(value, launcher), time)
+  const delay = (value, time, launcher) => icons.searchDelay(record(client, 1000), record(value, time, launcher), 500)
 
-  assert.equal(request({ ...client, workspace: { id: 2 }, pid: 7 }), request(client))
-  assert.notEqual(request({ ...client, title: "Two" }), request(client))
-  assert.notEqual(request(client, { icon: "app-icon" }), request(client))
-  assert.equal(request({ ...client, title: "⠙ One" }), request({ ...client, title: "⠋ One" }))
+  assert.equal(icons.searchDelay(undefined, record(client, 1000), 500), 0)
+  assert.equal(delay({ ...client, workspace: { id: 2 }, pid: 7 }, 9000), -1)
+  assert.equal(delay({ ...client, title: "Two" }, 1100), 400)
+  assert.equal(delay({ ...client, title: "Two" }, 1500), 0)
+  assert.equal(delay({ ...client, title: "Two" }, 900), 0, "the clock was set back")
+  assert.equal(delay({ ...client, class: "other" }, 1100), 0)
+  assert.equal(delay(client, 1100, { icon: "app-icon" }), 0)
 })
 
 test("title updates keep the same object until a title changes", () => {
