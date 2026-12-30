@@ -37,6 +37,7 @@ Item {
   signal tileSelected(int index)
   signal restoreClient(string address)
   signal iconFailed(var client)
+  signal iconMenuRequested(var client, var tile)
 
   readonly property color hoverFill: Style.hoverFillFor(Color.bar.text, Color.accent, Color.urgent)
   readonly property var trayItems: SystemTray.items.values
@@ -657,7 +658,7 @@ Item {
         PanelToolTip {
           visible: tileMouse.containsMouse && text !== ""
           text: tile.isWindow
-            ? root.clientTitle(tile.modelData.client) + "\nClick to restore"
+            ? root.clientTitle(tile.modelData.client) + "\nClick to restore, right-click to choose its icon"
             : String(tile.modelData.item.tooltipTitle || tile.modelData.item.title || tile.modelData.item.id || "")
         }
 
@@ -668,14 +669,15 @@ Item {
           acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
           cursorShape: Qt.PointingHandCursor
           onPressed: function(mouse) {
-            if (mouse.button !== Qt.RightButton || tile.isWindow) return
+            if (mouse.button !== Qt.RightButton) return
+            if (tile.isWindow) { root.iconMenuRequested(tile.modelData.client, tile); return }
             root.tileSelected(tile.index)
             root.openTrayMenu(tile.modelData.item, tile, mouse)
             mouse.accepted = true
           }
           onClicked: function(mouse) {
             if (tile.isWindow) {
-              if (mouse.button !== Qt.MiddleButton) root.restoreClient(String(tile.modelData.client.address))
+              if (mouse.button === Qt.LeftButton) root.restoreClient(String(tile.modelData.client.address))
               return
             }
             var item = tile.modelData.item
