@@ -37,7 +37,7 @@ Item {
   signal tileSelected(int index)
   signal restoreClient(string address)
   signal iconFailed(var client)
-  signal iconMenuRequested(var client, var tile)
+  signal clientMenuRequested(var client, var tile)
 
   readonly property color hoverFill: Style.hoverFillFor(Color.bar.text, Color.accent, Color.urgent)
   readonly property var trayItems: SystemTray.items.values
@@ -261,8 +261,15 @@ Item {
     menu: root.activeTrayItem ? root.activeTrayItem.menu : null
   }
 
+  TaskbarMember {
+    window: trayMenuPopup
+    open: root.menuOpen
+    onDismissed: root.close()
+  }
   PopupCard {
     id: trayMenuPopup
+    // Without its own focus grab: the taskbar has one for all its windows.
+    triggerMode: "hover"
     anchorItem: root.activeTrayAnchor || root
     owner: root
     bar: popupHost
@@ -670,7 +677,7 @@ Item {
           cursorShape: Qt.PointingHandCursor
           onPressed: function(mouse) {
             if (mouse.button !== Qt.RightButton) return
-            if (tile.isWindow) { root.iconMenuRequested(tile.modelData.client, tile); return }
+            if (tile.isWindow) { root.clientMenuRequested(tile.modelData.client, tile); return }
             root.tileSelected(tile.index)
             root.openTrayMenu(tile.modelData.item, tile, mouse)
             mouse.accepted = true
