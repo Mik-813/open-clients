@@ -31,10 +31,12 @@ Item {
   property real verticalPadding: Style.space(6)
   property real minHeight: Style.space(58)
 
+  property var clientTitle: function(client) { return String(client.title || client.class || "") }
+  property var clientIconSource: function(client) { return "" }
+
   signal tileSelected(int index)
   signal restoreClient(string address)
-  signal iconCropped(string address, string originalSource, string cachedPath)
-  signal iconFailed(string address, string failedSource)
+  signal iconFailed(var client)
 
   readonly property color hoverFill: Style.hoverFillFor(Color.bar.text, Color.accent, Color.urgent)
   readonly property var trayItems: SystemTray.items.values
@@ -635,13 +637,8 @@ Item {
             active: tile.isWindow
             anchors.fill: parent
             sourceComponent: ClientIcon {
-              client: tile.modelData.client
-              onIconCropped: function(address, originalSource, cachedPath) {
-                root.iconCropped(address, originalSource, cachedPath)
-              }
-              onIconFailed: function(address, failedSource) {
-                root.iconFailed(address, failedSource)
-              }
+              source: root.clientIconSource(tile.modelData.client)
+              onFailed: root.iconFailed(tile.modelData.client)
             }
           }
           // Marks parked windows apart from real tray icons.
@@ -660,7 +657,7 @@ Item {
         PanelToolTip {
           visible: tileMouse.containsMouse && text !== ""
           text: tile.isWindow
-            ? String(tile.modelData.client.title || tile.modelData.client.class || "") + "\nClick to restore"
+            ? root.clientTitle(tile.modelData.client) + "\nClick to restore"
             : String(tile.modelData.item.tooltipTitle || tile.modelData.item.title || tile.modelData.item.id || "")
         }
 
