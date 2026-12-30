@@ -177,6 +177,9 @@ Item {
 
   onOverlayHoveredChanged: syncOverlayTimer()
   onActiveTrayMenuChanged: syncOverlayTimer()
+  // The open "Choose icon" menu, if any.
+  property var activeIconMenu: null
+  onActiveIconMenuChanged: syncOverlayTimer()
 
   function setTaskbarMode(mode) {
     mode = String(mode || "").trim()
@@ -201,6 +204,7 @@ Item {
 
   function openSettings() {
     if (activeTrayMenu) activeTrayMenu.close()
+    if (activeIconMenu) activeIconMenu.close()
     hideOverlay()
     settingsOpen = true
     return "opened"
@@ -232,7 +236,7 @@ Item {
   }
 
   function syncOverlayTimer() {
-    if (!overlaySegment || overlayHovered || activeTrayMenu) overlayTimer.stop()
+    if (!overlaySegment || overlayHovered || activeTrayMenu || activeIconMenu) overlayTimer.stop()
     else overlayTimer.restart()
   }
 
@@ -387,6 +391,8 @@ Item {
       var partial = command.name === "find" || command.name === "pick"
       iconsByKey = partial ? Object.assign({}, iconsByKey, icons) : icons
     }
+    if (!icons && command.name === "pick")
+      Quickshell.execDetached(["notify-send", "Open Clients", "That icon could not be used. Choose another one."])
     if (command.addresses.length) {
       var misses = Object.assign({}, iconMisses)
       command.addresses.forEach(function(address) { misses[address] = true })
@@ -535,6 +541,11 @@ Item {
       if (exitCode === 0) root.handleDesktopWatchLine(desktopResolveOut.text)
       if (root.queuedDesktopRefs.length) root.flushDesktopResolveQueue()
     }
+  }
+
+  // The newest data of a client: an open menu may hold one without its initialClass.
+  function liveClient(client) {
+    return clients.concat(trayClients).find(function(other) { return isSameAddress(other.address, client.address) }) || client
   }
 
   function pickIconForPair(clientClass, initialClass, icon) {
@@ -1752,6 +1763,7 @@ Item {
         // uses: unmapping on every overlay can crash Qt's Wayland client.
         visible: root.taskbarLoaded && root.taskbarMode !== TaskbarMode.HIDDEN
         onShowTrayChanged: if (!showTray) closePopups()
+        onShowSlotsChanged: if (!showSlots) iconMenu.close()
         mask: full ? null : segmentRegion
         Region { id: segmentRegion; item: backdrop }
         anchors { top: true; bottom: true; right: true }
@@ -1763,7 +1775,7 @@ Item {
         WlrLayershell.namespace: "mik-open-clients"
         WlrLayershell.layer: WlrLayer.Top
 
-        // Popups (tray menu, space editor) keep this panel in their focus grab
+        // Popups (tray menu, space editor, icon menu) keep this panel in their focus grab
         // so it stays usable while they are open, which means a press on the
         // sidebar never clears the grab. Close them on any sidebar press; the
         // passive handler sits on top and lets the press reach its target, so
@@ -1771,6 +1783,31 @@ Item {
         function closePopups() {
           traySlot.close()
           spacesBar.editorOpen = false
+          iconMenu.close()
+        }
+        function openIconMenu(client, item) {
+          iconMenu.openFor(client, root.launchersByAddress[root.normalizeAddress(client.address)], item)
+        }
+        Components.IconMenu {
+          id: iconMenu
+          dockWindow: panel
+          dockInset: panel.full ? 0 : panel.width
+          script: root.clientIconsScript
+          background: root.sidebarBackground
+          currentIcon: client ? ClientIcons.iconEntry(root.iconsByKey, client) : null
+          onIconPicked: function(client, source) {
+            var live = root.liveClient(client)
+            root.pickIconForPair(live.class, live.initialClass, source)
+          }
+          onAutomaticRequested: function(client) {
+            var live = root.liveClient(client)
+            root.unpickIconForPair(live.class, live.initialClass)
+          }
+          onMenuOpenChanged: {
+            if (menuOpen) root.activeIconMenu = iconMenu
+            else if (root.activeIconMenu === iconMenu) root.activeIconMenu = null
+          }
+          Component.onDestruction: if (root.activeIconMenu === iconMenu) root.activeIconMenu = null
         }
         // The visible area: the whole panel, or just the overlay's segment.
         Item {
@@ -2014,9 +2051,12 @@ Item {
                         TapHandler { acceptedButtons: Qt.LeftButton; onTapped: root.focusClient(clientRow.client) }
                         MouseArea {
                           anchors.fill: parent
-                          acceptedButtons: Qt.MiddleButton
+                          acceptedButtons: Qt.MiddleButton | Qt.RightButton
                           propagateComposedEvents: false
-                          onPressed: root.closeClient(clientRow.client)
+                          onPressed: function(mouse) {
+                            if (mouse.button === Qt.RightButton) panel.openIconMenu(clientRow.client, clientRow)
+                            else root.closeClient(clientRow.client)
+                          }
                         }
                       }
                     }
@@ -2068,6 +2108,7 @@ Item {
           clientTitle: root.titleFor
           clientIconSource: root.iconSourceFor
           onIconFailed: function(client) { root.handleIconFailed(client) }
+          onIconMenuRequested: function(client, tile) { panel.openIconMenu(client, tile) }
           Connections {
             target: root
             function onTrayActivateRequested(ws, index) { if (ws === panel.panelWs) traySlot.activateEntry(index) }

@@ -10,6 +10,7 @@ numbered slots and provides slot navigation, movement, and close actions.
   (`SUPER + '`, right-click for settings) and a gear for the taskbar settings.
 - `components/` - reusable QML components:
   - `ClientIcon.qml` - client icon rendering.
+  - `IconMenu.qml` - right-click menu of a window for choosing its icon.
   - `MediaPlayer.qml` - full-width MPRIS player band (browser music, Spotify, ...) with blurred cover art,
     seek bar, controls and source chips.
   - `VisualSnow.qml` - switches on the static-noise screen shader in `layouts/visual-snow.lua`.
@@ -17,7 +18,7 @@ numbered slots and provides slot navigation, movement, and close actions.
   - `TraySlot.qml` - slot 0: system tray plus windows parked on `special:tray`, pinned under the slot list.
   - `SidebarDock.qml` - clock and settings gear docked at the bottom of the sidebar.
   - `SettingsWindow.qml` - taskbar mode and overlay timeout settings.
-- `lib/` - JavaScript helpers for slot operations, client icon helpers, player source lookup, media artwork tint, visual snow state, per-display spaces, and taskbar modes.
+- `lib/` - JavaScript helpers for slot operations, client icon helpers, icon menu searches, player source lookup, media artwork tint, visual snow state, per-display spaces, and taskbar modes.
 - `scripts/` - icon finder and cache (`client-icons.py`) and `.desktop` launch attribution (`desktop-icons.py`) plus offline Docker tool containers (`scripts/test/`, `scripts/lint/`).
 - `script/` + `run.sh` - modular project runner with interactive TUI for host setup/restoration, status, reload, lint, and tests (see `docs/runner.md`).
 - `layouts/` - Hyprland Lua files shipped alongside the plugin (`splitstack.lua`, post-toggles `hypr-setup.lua`, plugin `bindings.lua`, and `visual-snow.lua`).
@@ -173,9 +174,9 @@ selection border (75% icon opacity) after the tray blurs. Left click activates
 middle click is secondary activate, and hovering shows the item name.
 
 Besides tray apps, the row lists windows parked on the hidden
-`special:tray` workspace (they leave the slots). Clicking a parked window, or
-opening it from the keyboard, moves it back to the current workspace into a
-slot and focuses it.
+`special:tray` workspace (they leave the slots). Left-clicking a parked window,
+or opening it from the keyboard, moves it back to the current workspace into a
+slot and focuses it. Right-clicking it opens the [icon menu](#client-icons).
 
 While the tray is selected, left-clicking inside an app window selects that
 window's slot (even if it was already focused). `splitstack.lua` installs a
@@ -254,8 +255,16 @@ Icons are trimmed and scaled to 128x128 (needs ImageMagick 7) and cached, so
 each client is looked up once and later loads read the cache:
 
 - `~/.cache/omarchy/open-clients/icons.json` - icons found automatically.
-- `~/.local/state/omarchy/open-clients/picked-icons.json` - icons set by hand
-  with `setDesktopIcon`; these always win.
+- `~/.local/state/omarchy/open-clients/picked-icons.json` - icons chosen by
+  hand, in the menu below or with `setDesktopIcon`; these always win.
+
+To choose an icon by hand, right-click a window in a slot or a parked window in
+the tray and click **Choose icon**. The menu reads the icons on this system each
+time it opens and shows up to 60 that suit the app, best first; the search field
+finds any other icon by name. Click an icon, or select it with Tab and the up and
+down arrows and press Enter. It is trimmed and scaled like the others, shown at
+once and kept for later launches, for every window with the same `class` and
+`initialClass`. **Use automatic icon** undoes the choice.
 
 Icons set by hand in older versions (`desktop-icons.json`) are not imported.
 
