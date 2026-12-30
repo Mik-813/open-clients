@@ -1,4 +1,6 @@
 import importlib.util
+import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -208,6 +210,48 @@ class ClientIconsTests(unittest.TestCase):
         (self.icons_dir / "zed.svg").unlink()
         self.cache().tidy()
         self.assertIn("zed|", self.cache().visible())
+
+    def test_images_drawn_by_an_older_version_are_drawn_again(self):
+        pick = {"name": "discord", "source": str(self.icons_dir / "discord.svg"), "score": 1.0}
+        self.find(self.cache(), {"class": "zed"}, {"class": "foot"})
+        self.cache().store("github|", pick, kind="picked")
+        for path in (self.root / "cache" / "icons.json", self.root / "state" / "picked-icons.json"):
+            index = json.loads(path.read_text(encoding="utf-8"))
+            for entry in index["icons"].values():
+                del entry["drawing"]
+                old = Path(entry["image"]).with_name("old-" + Path(entry["image"]).name)
+                Path(entry["image"]).rename(old)
+                entry["image"] = str(old)
+            path.write_text(json.dumps(index), encoding="utf-8")
+        before = self.cache().visible()
+        (self.icons_dir / "foot.svg").unlink()
+        self.normalized.clear()
+
+        self.cache().tidy()
+        after = self.cache().visible()
+        self.assertEqual(sorted(after), sorted(before))
+        self.assertEqual(after["github|"]["kind"], "picked")
+        for key, entry in after.items():
+            self.assertNotEqual(entry["image"], before[key]["image"])
+            self.assertTrue(Path(entry["image"]).is_file())
+            self.assertFalse(Path(before[key]["image"]).exists())
+        self.assertCountEqual(
+            self.normalized, ["zed.svg", "discord.svg", Path(before["foot|"]["image"]).name])
+
+        self.normalized.clear()
+        self.cache().tidy()
+        self.assertEqual(self.normalized, [])
+
+    def test_artwork_is_centred_with_a_margin(self):
+        for size, offset, box in (("40x40", "+0+0", "112x112+8+8"), ("20x40", "+30+5", "56x112+36+8")):
+            source, target = self.root / "source.png", self.root / "target.png"
+            subprocess.run(["magick", "-size", "64x64", "xc:none", "(", "-size", size, "xc:red", ")",
+                            "-geometry", offset, "-composite", str(source)], check=True)
+            client_icons.normalize_icon(source, target)
+            found = subprocess.check_output(
+                ["magick", str(target), "-alpha", "extract", "-threshold", "0", "-format", "%wx%h %@", "info:"],
+                text=True)
+            self.assertEqual(found, f"128x128 {box}")
 
     def test_logo_follows_the_background(self):
         self.assertIsNone(self.catalog().names.get("codex-light"))

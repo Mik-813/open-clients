@@ -251,8 +251,10 @@ counts as a strong hint, and the title is used only when the class finds nothing
 A client without a match shows a generic icon and is searched again when its
 class or title changes, at most once every 10 seconds for title changes.
 
-Icons are trimmed and scaled to 128x128 (needs ImageMagick 7) and cached, so
-each client is looked up once and later loads read the cache:
+Icons are trimmed, scaled to 112x112 and centred on 128x128 (needs ImageMagick 7).
+The margin keeps their edges from being cut. They are cached, so each client is
+looked up once and later loads read the cache. After an update that draws icons
+differently, the next load draws the cached ones again, including hand-picked ones:
 
 - `~/.cache/omarchy/open-clients/icons.json` - icons found automatically.
 - `~/.local/state/omarchy/open-clients/picked-icons.json` - icons chosen by

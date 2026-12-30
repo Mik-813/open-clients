@@ -30,6 +30,10 @@ MINIMUM_SCORE = 0.65
 DISTINCTIVE_SHARE = 0.5
 
 ICON_SIZE = 128
+# The artwork leaves a transparent margin, or fractional display scales cut its edges.
+ARTWORK_SIZE = 112
+# Raise this when normalize_icon draws differently, so that cached images are drawn again.
+DRAWING_VERSION = 2
 WORD_RE = re.compile(r"[^\W_]+")
 CAMEL_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 APP_ID_RE = re.compile(r"[\w-]+(?:\.[\w-]+)+")
@@ -201,7 +205,7 @@ def search_candidates(query, catalog):
 
 
 def normalize_icon(source, target):
-    """Trims the icon and scales it to one size, replacing the target atomically."""
+    """Trims the icon, scales it to one size and adds a margin, replacing the target atomically."""
     target = Path(target)
     target.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(prefix=target.name + ".", suffix=".tmp", dir=target.parent)
@@ -212,7 +216,7 @@ def normalize_icon(source, target):
         subprocess.run([
             "magick", *size, "-background", "none", str(source),
             "-alpha", "on", "-fuzz", "5%", "-trim", "+repage",
-            "-resize", f"{ICON_SIZE}x{ICON_SIZE}", "-gravity", "center", "-background", "none",
+            "-resize", f"{ARTWORK_SIZE}x{ARTWORK_SIZE}", "-gravity", "center", "-background", "none",
             "-extent", f"{ICON_SIZE}x{ICON_SIZE}", "-strip", "PNG32:" + temporary,
         ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         os.replace(temporary, target)
@@ -287,20 +291,22 @@ class IconCache:
         entry = {"name": candidate["name"], "source": source, "score": candidate["score"]}
         if light_twin:
             entry.update(lightSource=light_twin, background=self.background)
-        entry["image"] = str(self._make_image(entry, kind))
+        self._draw(entry, kind)
         self.entries[kind][key] = entry
         self._write(kind)
         return {**entry, "kind": kind}
 
-    def _make_image(self, entry, kind):
-        use_light = self.background == "light" and entry.get("lightSource")
-        source = entry["lightSource"] if use_light else entry["source"]
-        identity = f"{source}\0{os.stat(source).st_mtime_ns}\0{self.revision}"
+    def _draw(self, entry, kind, source=None):
+        """Draws the entry's image from its icon, or from another picture of it."""
+        if source is None:
+            use_light = self.background == "light" and entry.get("lightSource")
+            source = entry["lightSource"] if use_light else entry["source"]
+        identity = f"{source}\0{os.stat(source).st_mtime_ns}\0{self.revision}\0{DRAWING_VERSION}"
         name = hashlib.sha256(identity.encode()).hexdigest()[:24] + ".png"
         image = self.dirs[kind] / "icons" / name
         if not image.is_file():
             self.normalize(source, image)
-        return image
+        entry.update(image=str(image), drawing=DRAWING_VERSION)
 
     def replace_automatic(self, entries):
         self.entries["automatic"] = entries
@@ -312,7 +318,7 @@ class IconCache:
             if Path(entry["image"]).is_file() and entry["image"] not in broken:
                 continue
             with contextlib.suppress(OSError, subprocess.CalledProcessError):
-                entry["image"] = str(self._make_image(entry, "picked"))
+                self._draw(entry, "picked")
                 self._write("picked")
 
     def remove_pick(self, key):
@@ -322,20 +328,27 @@ class IconCache:
         return True
 
     def tidy(self):
-        """Matches logos to the background, restores missing images and removes leftovers."""
+        """Draws missing or outdated images, matches logos to the background and removes leftovers."""
         for kind, entries in self.entries.items():
             changed = False
             for key, entry in list(entries.items()):
                 other_background = "lightSource" in entry and entry.get("background") != self.background
-                if Path(entry["image"]).is_file() and not other_background:
+                outdated = entry.get("drawing") != DRAWING_VERSION
+                if Path(entry["image"]).is_file() and not other_background and not outdated:
                     continue
                 try:
-                    entry["image"] = str(self._make_image(entry, kind))
+                    self._draw(entry, kind)
                     if "lightSource" in entry:
                         entry["background"] = self.background
                     changed = True
                 except (OSError, subprocess.CalledProcessError):
-                    if kind == "automatic" and not Path(entry["image"]).is_file():
+                    if Path(entry["image"]).is_file():
+                        if outdated:
+                            # The icon itself is gone, but its cached picture is enough.
+                            with contextlib.suppress(OSError, subprocess.CalledProcessError):
+                                self._draw(entry, kind, source=entry["image"])
+                                changed = True
+                    elif kind == "automatic":
                         del entries[key]
                         changed = True
             if changed:
