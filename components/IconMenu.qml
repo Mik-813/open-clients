@@ -55,12 +55,13 @@ PanelWindow {
     client = null
     candidates = []
     searchDelay.stop()
+    focusTimer.stop()
     MenuLogic.want(search, null)
   }
 
   function choose() {
     choosing = true
-    takeFocus()
+    focusTimer.restart()
   }
 
   function pick(candidate) {
@@ -112,22 +113,13 @@ PanelWindow {
   onMenuOpenChanged: Qt.callLater(syncShown)
   function syncShown() {
     shown = menuOpen
-    if (shown) takeFocus()
+    if (shown) focusTimer.restart()
   }
 
-  // Exclusive for a moment, then OnDemand, as in Omarchy's KeyboardPanel.
-  // OnDemand alone doesn't always bring the keyboard here, and staying
-  // Exclusive would swallow every click outside the menu.
-  property bool focusPrimed: false
-  function takeFocus() {
-    focusPrimed = false
-    focusTimer.restart()
-  }
   Timer {
     id: focusTimer
-    interval: 75
+    interval: 30
     onTriggered: {
-      root.focusPrimed = true
       if (root.choosing) searchInput.forceActiveFocus()
       else chooseRow.forceActiveFocus()
     }
@@ -145,13 +137,14 @@ PanelWindow {
   exclusiveZone: 0
   WlrLayershell.namespace: "mik-open-clients-icon-menu"
   WlrLayershell.layer: WlrLayer.Overlay
-  WlrLayershell.keyboardFocus: !shown ? WlrKeyboardFocus.None
-    : focusPrimed ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.Exclusive
+  // Never Exclusive, not even briefly: Hyprland drops the focus grab when a
+  // layer turns Exclusive, which closes the menu. The grab brings the keyboard.
+  WlrLayershell.keyboardFocus: shown ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
 
   // Presses on the sidebar are handled there; any other outside click closes.
   HyprlandFocusGrab {
-    active: root.shown
-    windows: [root, root.dockWindow]
+    active: root.shown && root.visible
+    windows: root.dockWindow ? [root, root.dockWindow] : [root]
     onCleared: root.close()
   }
 
@@ -170,20 +163,23 @@ PanelWindow {
     width: parent ? parent.width : 0
     height: Style.space(32)
     radius: Style.cornerRadius
-    color: actionMouse.containsMouse || activeFocus ? Style.hoverFillFor(Color.bar.text, Color.accent, Color.urgent) : "transparent"
+    color: actionHover.hovered || activeFocus ? root.hoverFill : "transparent"
     Keys.onReturnPressed: triggered()
     Keys.onEnterPressed: triggered()
     Keys.onSpacePressed: triggered()
+    HoverHandler {
+      id: actionHover
+      cursorShape: Qt.PointingHandCursor
+      // One highlight for mouse and keyboard, so two rows are never lit at once.
+      onHoveredChanged: if (hovered) action.forceActiveFocus()
+    }
     Label {
       anchors { fill: parent; leftMargin: Style.space(8); rightMargin: Style.space(8) }
       verticalAlignment: Text.AlignVCenter
       text: action.label
     }
     MouseArea {
-      id: actionMouse
       anchors.fill: parent
-      hoverEnabled: true
-      cursorShape: Qt.PointingHandCursor
       onClicked: action.triggered()
     }
   }
