@@ -132,11 +132,8 @@ Column {
   }
 
   // ---- editor state ------------------------------------------------------
-  property bool editorOpen: false
   property bool editorIsNew: true
   property int editorId: 0
-  property string editorName: ""
-  property string editorIcon: ""
 
   readonly property var iconChoices: [
     "\uf015", "\uf121", "\uf120", "\uf0b1", "\uf02d", "\uf0e0",
@@ -148,9 +145,7 @@ Column {
   function openEditor(space, isNew) {
     root.editorIsNew = isNew
     root.editorId = space.storeId
-    root.editorName = space.name || ""
-    root.editorIcon = space.icon || (isNew ? root.iconChoices[0] : root.unnamedIcon)
-    root.editorOpen = true
+    editorWindow.openFor(space.name || "", space.icon || (isNew ? root.iconChoices[0] : root.unnamedIcon))
   }
 
   function addSpace() {
@@ -165,7 +160,7 @@ Column {
     if (idx === -1) list.push(entry)
     else list[idx] = entry
     root.saveSpaces(list)
-    root.editorOpen = false
+    editorWindow.close()
     if (root.editorIsNew) root.focusSpace({ id: entry.id, guest: false })
   }
 
@@ -175,7 +170,7 @@ Column {
     var list = root.spaces.slice()
     list.splice(idx, 1)
     root.saveSpaces(list)
-    root.editorOpen = false
+    editorWindow.close()
   }
 
   // ---- spaces: horizontal tabs, wrapped into evenly filled centered rows --
@@ -414,6 +409,7 @@ Column {
     onTriggered: root.tipShown = root.tipTarget !== null
   }
 
+  TaskbarMember { window: tipWindow }
   PopupWindow {
     id: tipWindow
     visible: root.tipShown && root.tipTarget !== null && root.tipText !== "" && root.dockWindow !== null
@@ -463,245 +459,198 @@ Column {
     }
   }
 
-  // ---- space editor (own layer surface so it can take keyboard focus) ----
-  PanelWindow {
+  // ---- space editor ------------------------------------------------------
+  TaskbarPopup {
     id: editorWindow
-    screen: root.dockScreen
-    visible: root.editorOpen && root.dockScreen !== null
-    anchors { right: true; top: true }
-    margins.right: Style.space(8)
-    margins.top: {
-      if (!root.dockWindow || !root.dockWindow.contentItem) return Style.space(48)
-      var p = spacesBox.mapToItem(root.dockWindow.contentItem, 0, spacesBox.height)
-      return Math.max(Style.space(8), p.y + Style.space(8))
-    }
-    implicitWidth: Style.space(280)
-    implicitHeight: editorCard.implicitHeight
-    color: "transparent"
-    exclusionMode: ExclusionMode.Normal
-    exclusiveZone: 0
+    dockWindow: root.dockWindow
+    background: root.background
+    cardWidth: Style.space(280)
+    spacing: Style.space(10)
+    initialFocus: nameInput
     WlrLayershell.namespace: "mik-open-clients-space-editor"
-    WlrLayershell.layer: WlrLayer.Overlay
-    // OnDemand, not Exclusive: an exclusive layer swallows every click outside
-    // it, so the editor could never be dismissed with the mouse.
-    WlrLayershell.keyboardFocus: root.editorOpen ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
 
-    // Clicking outside the editor and the sidebar dismisses it (same as
-    // Omarchy's PopupCard); presses on the sidebar itself are handled there.
-    HyprlandFocusGrab {
-      active: root.editorOpen && editorWindow.visible
-      windows: root.dockWindow ? [editorWindow, root.dockWindow] : [editorWindow]
-      onCleared: root.editorOpen = false
+    property string pickedIcon: ""
+    readonly property string chosenIcon: customInput.text.trim() || pickedIcon
+
+    function openFor(name, icon) {
+      nameInput.text = name
+      nameInput.selectAll()
+      customInput.text = root.iconChoices.indexOf(icon) === -1 ? icon : ""
+      pickedIcon = icon
+      rowTop = spacesBox.mapToItem(root.dockWindow.contentItem, 0, spacesBox.height).y + Style.space(8)
+      open = true
+    }
+    function save() { root.commitEditor(nameInput.text, chosenIcon) }
+    onSubmitted: save()
+
+    Text {
+      text: root.editorIsNew ? "New space" : "Edit space"
+      color: root.text
+      font.family: Style.font.family
+      font.pixelSize: Style.font.subtitle
+      font.weight: Font.DemiBold
     }
 
-    onVisibleChanged: {
-      if (!visible) return
-      nameInput.text = root.editorName
-      customInput.text = root.iconChoices.indexOf(root.editorIcon) === -1 ? root.editorIcon : ""
-      editorCard.pickedIcon = root.editorIcon
-      focusTimer.restart()
+    Row {
+      width: parent.width
+      spacing: Style.space(8)
+
+      Rectangle {
+        width: Style.space(32)
+        height: Style.space(32)
+        radius: Style.cornerRadius
+        color: Util.alpha(root.accent, Style.selectedFillAlpha)
+        Text {
+          anchors.centerIn: parent
+          text: editorWindow.chosenIcon || root.unnamedIcon
+          color: root.accent
+          font.family: Style.font.family
+          font.pixelSize: Style.font.iconLarge
+        }
+      }
+      Rectangle {
+        width: parent.width - Style.space(40)
+        height: Style.space(32)
+        radius: Style.cornerRadius
+        color: Util.alpha(root.text, Style.normalFillAlpha)
+        border.width: 1
+        border.color: Util.alpha(nameInput.activeFocus ? root.accent : root.text, nameInput.activeFocus ? Style.selectedBorderAlpha : Style.hoverBorderAlpha)
+        TextInput {
+          id: nameInput
+          anchors { fill: parent; leftMargin: Style.space(8); rightMargin: Style.space(8) }
+          verticalAlignment: TextInput.AlignVCenter
+          clip: true
+          color: root.text
+          selectionColor: Util.alpha(root.accent, Style.selectionFillAlpha)
+          selectedTextColor: root.text
+          font.family: Style.font.family
+          font.pixelSize: Style.font.body
+          maximumLength: 40
+          KeyNavigation.tab: customInput
+          Text {
+            anchors.verticalCenter: parent.verticalCenter
+            visible: !nameInput.text
+            text: "Space name"
+            color: Util.alpha(root.text, 0.35)
+            font: nameInput.font
+          }
+        }
+      }
     }
-    Timer { id: focusTimer; interval: 30; onTriggered: { nameInput.forceActiveFocus(); nameInput.selectAll() } }
+
+    Grid {
+      id: iconGrid
+      width: parent.width
+      columns: 8
+      spacing: Style.space(4)
+      readonly property real cell: (width - spacing * (columns - 1)) / columns
+
+      Repeater {
+        model: root.iconChoices
+        Rectangle {
+          id: iconCell
+          required property string modelData
+          readonly property bool picked: !customInput.text.trim() && editorWindow.pickedIcon === modelData
+          width: iconGrid.cell
+          height: Style.space(28)
+          radius: Style.cornerRadius
+          color: picked ? Util.alpha(root.accent, Style.selectedFillAlpha)
+            : (cellMouse.containsMouse ? root.hoverFill : "transparent")
+          border.width: picked ? 1 : 0
+          border.color: root.accent
+          Text {
+            anchors.centerIn: parent
+            text: iconCell.modelData
+            color: iconCell.picked ? root.accent : root.text
+            font.family: Style.font.family
+            font.pixelSize: Style.font.icon
+          }
+          MouseArea {
+            id: cellMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: { editorWindow.pickedIcon = iconCell.modelData; customInput.text = "" }
+          }
+        }
+      }
+    }
 
     Rectangle {
-      id: editorCard
-      property string pickedIcon: ""
-      readonly property string chosenIcon: customInput.text.trim() || pickedIcon
-
-      function save() { root.commitEditor(nameInput.text, editorCard.chosenIcon) }
-      function cancel() { root.editorOpen = false }
-
       width: parent.width
-      implicitHeight: editorColumn.implicitHeight + Style.space(24)
+      height: Style.space(28)
       radius: Style.cornerRadius
-      color: root.background
+      color: Util.alpha(root.text, Style.normalFillAlpha)
       border.width: 1
-      border.color: Util.alpha(root.accent, Style.normalBorderAlpha)
+      border.color: Util.alpha(customInput.activeFocus ? root.accent : root.text, customInput.activeFocus ? Style.selectedBorderAlpha : Style.hoverBorderAlpha)
+      TextInput {
+        id: customInput
+        anchors { fill: parent; leftMargin: Style.space(8); rightMargin: Style.space(8) }
+        verticalAlignment: TextInput.AlignVCenter
+        clip: true
+        color: root.text
+        selectionColor: Util.alpha(root.accent, Style.selectionFillAlpha)
+        selectedTextColor: root.text
+        font.family: Style.font.family
+        font.pixelSize: Style.font.body
+        maximumLength: 8
+        KeyNavigation.tab: nameInput
+        Text {
+          anchors.verticalCenter: parent.verticalCenter
+          visible: !customInput.text
+          text: "Or paste any glyph / emoji"
+          color: Util.alpha(root.text, 0.35)
+          font: customInput.font
+        }
+      }
+    }
 
-      FocusScope {
-        id: editorScope
-        anchors.fill: parent
-        focus: true
-        Keys.onEscapePressed: editorCard.cancel()
-        Keys.onReturnPressed: editorCard.save()
-        Keys.onEnterPressed: editorCard.save()
+    Item {
+      width: parent.width
+      height: Style.space(28)
 
-        Column {
-          id: editorColumn
-          anchors { left: parent.left; right: parent.right; top: parent.top; margins: Style.space(12) }
-          spacing: Style.space(10)
-
+      Repeater {
+        model: [
+          { key: "remove", label: "Remove", show: !root.editorIsNew && root.indexOfSpace(root.editorId) !== -1 && root.spaces.length > 1 },
+          { key: "cancel", label: "Cancel", show: true },
+          { key: "save", label: "Save", show: true }
+        ]
+        Rectangle {
+          id: btn
+          required property var modelData
+          visible: modelData.show
+          readonly property bool primary: modelData.key === "save"
+          x: modelData.key === "remove" ? 0
+            : modelData.key === "cancel" ? parent.width - width * 2 - Style.space(6)
+            : parent.width - width
+          width: Style.space(70)
+          height: parent.height
+          radius: Style.cornerRadius
+          color: primary ? (btnMouse.containsMouse ? Util.alpha(root.accent, 0.85) : root.accent)
+            : (btnMouse.containsMouse ? root.hoverFill : Util.alpha(root.text, Style.normalFillAlpha))
+          border.width: primary ? 0 : 1
+          border.color: modelData.key === "remove" ? Util.alpha(Color.urgent, 0.6) : Util.alpha(root.text, Style.hoverBorderAlpha)
           Text {
-            text: root.editorIsNew ? "New space" : "Edit space"
-            color: root.text
+            anchors.centerIn: parent
+            text: btn.modelData.label
+            color: btn.primary ? root.background : (btn.modelData.key === "remove" ? Color.urgent : root.text)
             font.family: Style.font.family
-            font.pixelSize: Style.font.subtitle
-            font.weight: Font.DemiBold
+            font.pixelSize: Style.font.bodySmall
+            font.weight: btn.primary ? Font.DemiBold : Font.Normal
           }
-
-          Row {
-            width: parent.width
-            spacing: Style.space(8)
-
-            Rectangle {
-              width: Style.space(32)
-              height: Style.space(32)
-              radius: Style.cornerRadius
-              color: Util.alpha(root.accent, Style.selectedFillAlpha)
-              Text {
-                anchors.centerIn: parent
-                text: editorCard.chosenIcon || root.unnamedIcon
-                color: root.accent
-                font.family: Style.font.family
-                font.pixelSize: Style.font.iconLarge
-              }
-            }
-            Rectangle {
-              width: parent.width - Style.space(40)
-              height: Style.space(32)
-              radius: Style.cornerRadius
-              color: Util.alpha(root.text, Style.normalFillAlpha)
-              border.width: 1
-              border.color: Util.alpha(nameInput.activeFocus ? root.accent : root.text, nameInput.activeFocus ? Style.selectedBorderAlpha : Style.hoverBorderAlpha)
-              TextInput {
-                id: nameInput
-                anchors { fill: parent; leftMargin: Style.space(8); rightMargin: Style.space(8) }
-                verticalAlignment: TextInput.AlignVCenter
-                clip: true
-                color: root.text
-                selectionColor: Util.alpha(root.accent, Style.selectionFillAlpha)
-                selectedTextColor: root.text
-                font.family: Style.font.family
-                font.pixelSize: Style.font.body
-                maximumLength: 40
-                KeyNavigation.tab: customInput
-                Text {
-                  anchors.verticalCenter: parent.verticalCenter
-                  visible: !nameInput.text
-                  text: "Space name"
-                  color: Util.alpha(root.text, 0.35)
-                  font: nameInput.font
-                }
-              }
-            }
-          }
-
-          Grid {
-            id: iconGrid
-            columns: 8
-            spacing: Style.space(4)
-            readonly property real cell: (editorColumn.width - spacing * (columns - 1)) / columns
-
-            Repeater {
-              model: root.iconChoices
-              Rectangle {
-                id: iconCell
-                required property string modelData
-                readonly property bool picked: !customInput.text.trim() && editorCard.pickedIcon === modelData
-                width: iconGrid.cell
-                height: Style.space(28)
-                radius: Style.cornerRadius
-                color: picked ? Util.alpha(root.accent, Style.selectedFillAlpha)
-                  : (cellMouse.containsMouse ? root.hoverFill : "transparent")
-                border.width: picked ? 1 : 0
-                border.color: root.accent
-                Text {
-                  anchors.centerIn: parent
-                  text: iconCell.modelData
-                  color: iconCell.picked ? root.accent : root.text
-                  font.family: Style.font.family
-                  font.pixelSize: Style.font.icon
-                }
-                MouseArea {
-                  id: cellMouse
-                  anchors.fill: parent
-                  hoverEnabled: true
-                  cursorShape: Qt.PointingHandCursor
-                  onClicked: { editorCard.pickedIcon = iconCell.modelData; customInput.text = "" }
-                }
-              }
-            }
-          }
-
-          Rectangle {
-            width: parent.width
-            height: Style.space(28)
-            radius: Style.cornerRadius
-            color: Util.alpha(root.text, Style.normalFillAlpha)
-            border.width: 1
-            border.color: Util.alpha(customInput.activeFocus ? root.accent : root.text, customInput.activeFocus ? Style.selectedBorderAlpha : Style.hoverBorderAlpha)
-            TextInput {
-              id: customInput
-              anchors { fill: parent; leftMargin: Style.space(8); rightMargin: Style.space(8) }
-              verticalAlignment: TextInput.AlignVCenter
-              clip: true
-              color: root.text
-              selectionColor: Util.alpha(root.accent, Style.selectionFillAlpha)
-              selectedTextColor: root.text
-              font.family: Style.font.family
-              font.pixelSize: Style.font.body
-              maximumLength: 8
-              KeyNavigation.tab: nameInput
-              Text {
-                anchors.verticalCenter: parent.verticalCenter
-                visible: !customInput.text
-                text: "Or paste any glyph / emoji"
-                color: Util.alpha(root.text, 0.35)
-                font: customInput.font
-              }
-            }
-          }
-
-          Item {
-            width: parent.width
-            height: Style.space(28)
-
-            Repeater {
-              model: [
-                { key: "remove", label: "Remove", show: !root.editorIsNew && root.indexOfSpace(root.editorId) !== -1 && root.spaces.length > 1 },
-                { key: "cancel", label: "Cancel", show: true },
-                { key: "save", label: "Save", show: true }
-              ]
-              Rectangle {
-                id: btn
-                required property var modelData
-                visible: modelData.show
-                readonly property bool primary: modelData.key === "save"
-                x: modelData.key === "remove" ? 0
-                  : modelData.key === "cancel" ? parent.width - width * 2 - Style.space(6)
-                  : parent.width - width
-                width: Style.space(70)
-                height: parent.height
-                radius: Style.cornerRadius
-                color: primary ? (btnMouse.containsMouse ? Util.alpha(root.accent, 0.85) : root.accent)
-                  : (btnMouse.containsMouse ? root.hoverFill : Util.alpha(root.text, Style.normalFillAlpha))
-                border.width: primary ? 0 : 1
-                border.color: modelData.key === "remove" ? Util.alpha(Color.urgent, 0.6) : Util.alpha(root.text, Style.hoverBorderAlpha)
-                Text {
-                  anchors.centerIn: parent
-                  text: btn.modelData.label
-                  color: btn.primary ? root.background : (btn.modelData.key === "remove" ? Color.urgent : root.text)
-                  font.family: Style.font.family
-                  font.pixelSize: Style.font.bodySmall
-                  font.weight: btn.primary ? Font.DemiBold : Font.Normal
-                }
-                MouseArea {
-                  id: btnMouse
-                  anchors.fill: parent
-                  hoverEnabled: true
-                  cursorShape: Qt.PointingHandCursor
-                  onClicked: {
-                    if (btn.modelData.key === "save") editorCard.save()
-                    else if (btn.modelData.key === "cancel") editorCard.cancel()
-                    else root.removeEditorSpace()
-                  }
-                }
-              }
+          MouseArea {
+            id: btnMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: {
+              if (btn.modelData.key === "save") editorWindow.save()
+              else if (btn.modelData.key === "cancel") editorWindow.close()
+              else root.removeEditorSpace()
             }
           }
         }
       }
     }
   }
-
 }

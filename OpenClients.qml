@@ -15,6 +15,7 @@ import "lib/SnowState.js" as SnowState
 import "lib/SplitColor.js" as SplitColor
 import "lib/TaskbarMode.js" as TaskbarMode
 import "components" as Components
+import "state" as State
 
 Item {
   id: root
@@ -176,10 +177,15 @@ Item {
   property bool overlayHovered: false
 
   onOverlayHoveredChanged: syncOverlayTimer()
-  onActiveTrayMenuChanged: syncOverlayTimer()
-  // The open "Choose icon" menu, if any.
-  property var activeIconMenu: null
-  onActiveIconMenuChanged: syncOverlayTimer()
+  readonly property bool popupOpen: State.TaskbarWindows.anyOpen
+  onPopupOpenChanged: syncOverlayTimer()
+
+  // The only outside-click handling of the taskbar, for all its windows.
+  HyprlandFocusGrab {
+    active: State.TaskbarWindows.grabbing
+    windows: State.TaskbarWindows.windows
+    onCleared: State.TaskbarWindows.dismiss()
+  }
 
   function setTaskbarMode(mode) {
     mode = String(mode || "").trim()
@@ -203,8 +209,7 @@ Item {
   }
 
   function openSettings() {
-    if (activeTrayMenu) activeTrayMenu.close()
-    if (activeIconMenu) activeIconMenu.close()
+    State.TaskbarWindows.dismiss()
     hideOverlay()
     settingsOpen = true
     return "opened"
@@ -236,7 +241,7 @@ Item {
   }
 
   function syncOverlayTimer() {
-    if (!overlaySegment || overlayHovered || activeTrayMenu || activeIconMenu) overlayTimer.stop()
+    if (!overlaySegment || overlayHovered || popupOpen) overlayTimer.stop()
     else overlayTimer.restart()
   }
 
@@ -686,6 +691,9 @@ Item {
     var items = trayItemCount()
     if (index >= items) return restoreFromTray(trayClients[index - items].address)
     hideTrayPreview(true, true)
+    // Replacing an open popup makes Hyprland refocus a window, which must not
+    // take the selection from the tray: that would close its menu again.
+    if (State.TaskbarWindows.grabbing) guardTrayFocus(ws, "", 400)
     trayMenuRequested(ws, index)
     if (activeTrayMenu) setSelectedFor(ws, traySlot)
     return activeTrayMenu ? "menu" : "activated"
@@ -1788,8 +1796,8 @@ Item {
         // Overlay mode keeps the window mapped, empty and click-through between
         // uses: unmapping on every overlay can crash Qt's Wayland client.
         visible: root.taskbarLoaded && root.taskbarMode !== TaskbarMode.HIDDEN
-        onShowTrayChanged: if (!showTray) closePopups()
-        onShowSlotsChanged: if (!showSlots) iconMenu.close()
+        onShowTrayChanged: if (!showTray) State.TaskbarWindows.dismiss(modelData)
+        onShowSlotsChanged: if (!showSlots) State.TaskbarWindows.dismiss(modelData)
         mask: full ? null : segmentRegion
         Region { id: segmentRegion; item: backdrop }
         anchors { top: true; bottom: true; right: true }
@@ -1801,21 +1809,39 @@ Item {
         WlrLayershell.namespace: "mik-open-clients"
         WlrLayershell.layer: WlrLayer.Top
 
-        // Popups (tray menu, space editor, icon menu) keep this panel in their focus grab
-        // so it stays usable while they are open, which means a press on the
-        // sidebar never clears the grab. Close them on any sidebar press; the
-        // passive handler sits on top and lets the press reach its target, so
-        // a right-click that opens a menu still does so after this runs.
-        function closePopups() {
-          traySlot.close()
-          spacesBar.editorOpen = false
-          iconMenu.close()
+        Components.TaskbarMember { window: panel }
+        function openClientMenu(client, item) {
+          clientMenu.openFor(client, item.mapToItem(panel.contentItem, 0, 0).y)
         }
-        function openIconMenu(client, item) {
-          iconMenu.openFor(client, root.launchersByAddress[root.normalizeAddress(client.address)], item)
+        Components.PopupMenu {
+          id: clientMenu
+          dockWindow: panel
+          dockInset: panel.full ? 0 : panel.width
+          background: root.sidebarBackground
+          title: ClientIcons.clientName(subject)
+          options: [
+            {
+              label: "Choose icon",
+              run: function(client) {
+                var launcher = root.launchersByAddress[root.normalizeAddress(client.address)]
+                iconChooser.openFor(client, launcher, clientMenu.rowTop)
+              }
+            },
+            {
+              label: "Use automatic icon",
+              visible: function(client) {
+                var icon = ClientIcons.iconEntry(root.iconsByKey, client)
+                return Boolean(icon && icon.kind === "picked")
+              },
+              run: function(client) {
+                var live = root.liveClient(client)
+                root.unpickIconForPair(live.class, live.initialClass)
+              }
+            }
+          ]
         }
-        Components.IconMenu {
-          id: iconMenu
+        Components.IconChooser {
+          id: iconChooser
           dockWindow: panel
           dockInset: panel.full ? 0 : panel.width
           script: root.clientIconsScript
@@ -1825,15 +1851,6 @@ Item {
             var live = root.liveClient(client)
             root.pickIconForPair(live.class, live.initialClass, source)
           }
-          onAutomaticRequested: function(client) {
-            var live = root.liveClient(client)
-            root.unpickIconForPair(live.class, live.initialClass)
-          }
-          onMenuOpenChanged: {
-            if (menuOpen) root.activeIconMenu = iconMenu
-            else if (root.activeIconMenu === iconMenu) root.activeIconMenu = null
-          }
-          Component.onDestruction: if (root.activeIconMenu === iconMenu) root.activeIconMenu = null
         }
         // The visible area: the whole panel, or just the overlay's segment.
         Item {
@@ -1855,12 +1872,18 @@ Item {
             onHoveredChanged: root.overlayHovered = hovered
           }
         }
+        // A press on any sidebar closes what is open. The passive handler lets the
+        // press reach its target, so a right-click then still opens a menu.
+        // Moving from the sidebar straight onto a client window makes Hyprland hand
+        // an open popup's keyboard to the sidebar, so Escape works here too.
         Item {
           anchors.fill: parent
           z: 1000
+          focus: true
+          Keys.onEscapePressed: State.TaskbarWindows.dismiss()
           PointHandler {
             acceptedButtons: Qt.AllButtons
-            onActiveChanged: if (active) panel.closePopups()
+            onActiveChanged: if (active) State.TaskbarWindows.dismiss()
           }
         }
 
@@ -2082,7 +2105,7 @@ Item {
                           acceptedButtons: Qt.MiddleButton | Qt.RightButton
                           propagateComposedEvents: false
                           onPressed: function(mouse) {
-                            if (mouse.button === Qt.RightButton) panel.openIconMenu(clientRow.client, clientRow)
+                            if (mouse.button === Qt.RightButton) panel.openClientMenu(clientRow.client, clientRow)
                             else root.closeClient(clientRow.client)
                           }
                         }
@@ -2136,7 +2159,7 @@ Item {
           clientTitle: root.titleFor
           clientIconSource: root.iconSourceFor
           onIconFailed: function(client) { root.handleIconFailed(client) }
-          onIconMenuRequested: function(client, tile) { panel.openIconMenu(client, tile) }
+          onClientMenuRequested: function(client, tile) { panel.openClientMenu(client, tile) }
           Connections {
             target: root
             function onTrayActivateRequested(ws, index) { if (ws === panel.panelWs) traySlot.activateEntry(index) }

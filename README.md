@@ -10,7 +10,10 @@ numbered slots and provides slot navigation, movement, and close actions.
   (`SUPER + '`, right-click for settings) and a gear for the taskbar settings.
 - `components/` - reusable QML components:
   - `ClientIcon.qml` - client icon rendering.
-  - `IconMenu.qml` - right-click menu of a window for choosing its icon.
+  - `PopupMenu.qml` - right-click menu made from a list of options.
+  - `IconChooser.qml` - icon search and grid behind **Choose icon**.
+  - `TaskbarPopup.qml` - base of the popups beside the sidebar; `PopupLabel.qml` is their text style.
+  - `TaskbarMember.qml` - makes a window part of the taskbar (see [Popups](#popups)).
   - `MediaPlayer.qml` - full-width MPRIS player band (browser music, Spotify, ...) with blurred cover art,
     seek bar, controls and source chips.
   - `VisualSnow.qml` - switches on the static-noise screen shader in `layouts/visual-snow.lua`.
@@ -18,12 +21,13 @@ numbered slots and provides slot navigation, movement, and close actions.
   - `TraySlot.qml` - slot 0: system tray plus windows parked on `special:tray`, pinned under the slot list.
   - `SidebarDock.qml` - clock and settings gear docked at the bottom of the sidebar.
   - `SettingsWindow.qml` - taskbar mode and overlay timeout settings.
-- `lib/` - JavaScript helpers for slot operations, client icon helpers, icon menu searches, player source lookup, media artwork tint, visual snow state, per-display spaces, and taskbar modes.
+- `state/` - `TaskbarWindows.qml`, the shared list of taskbar windows behind outside-click closing.
+- `lib/` - JavaScript helpers for slot operations, client icon helpers, popups, icon chooser searches, player source lookup, media artwork tint, visual snow state, per-display spaces, and taskbar modes.
 - `scripts/` - icon finder and cache (`client-icons.py`) and `.desktop` launch attribution (`desktop-icons.py`) plus offline Docker tool containers (`scripts/test/`, `scripts/lint/`).
 - `script/` + `run.sh` - modular project runner with interactive TUI for host setup/restoration, status, reload, lint, and tests (see `docs/runner.md`).
 - `layouts/` - Hyprland Lua files shipped alongside the plugin (`splitstack.lua`, post-toggles `hypr-setup.lua`, plugin `bindings.lua`, and `visual-snow.lua`).
 - `hooks/post-update.d/` - Omarchy post-update hook keeping `lua:splitstack` active after `omarchy update`.
-- `tests/` - Node.js tests for the JavaScript helpers, Lua tests for the layout, and Python tests for `.desktop` icon attribution.
+- `tests/` - Node.js and QML tests for the JavaScript helpers and taskbar windows, Lua tests for the layout, and Python tests for `.desktop` icon attribution.
 - `manifest.json` - Omarchy plugin metadata.
 
 `~/.config/hypr/splitstack.lua` is a compatibility loader for the layout in
@@ -138,7 +142,7 @@ reload); with animations off, every transition is instant.
 | `SUPER + 1-9`, `SUPER + SHIFT + 0-9`, `SUPER + W` | shows nothing |
 
 An overlay disappears 1 second after the last key press. The countdown pauses
-while the pointer is over it or a tray menu is open.
+while the pointer is over it or a menu is open.
 
 ![Overlay mode: the tray kept up by its open menu](docs/images/mode-overlay-tray-menu.png)
 
@@ -261,7 +265,7 @@ differently, the next load draws the cached ones again, including hand-picked on
   hand, in the menu below or with `setDesktopIcon`; these always win.
 
 To choose an icon by hand, right-click a window in a slot or a parked window in
-the tray and click **Choose icon**. The menu reads the icons on this system each
+the tray and click **Choose icon**. The chooser reads the icons on this system each
 time it opens and shows up to 60 that suit the app, best first; the search field
 finds any other icon by name. Click an icon, or select it with Tab and the up and
 down arrows and press Enter. It is trimmed and scaled like the others, shown at
@@ -315,6 +319,20 @@ exits.
 
 The service is `keepLoaded`, so changes to `OpenClients.qml` or its components
 need `omarchy restart shell` (or `./run.sh reload`) rather than a plugin hot-reload.
+
+## Popups
+
+Every window of the taskbar counts as part of it: clicking one never closes a
+popup as an outside click. A click anywhere else closes whatever is open, and so
+does a press on the sidebar.
+
+- **New option in the right-click menu:** add an entry to `options` of
+  `clientMenu` in `OpenClients.qml`:
+  `{ label: "Text", visible: function(client) { ... }, run: function(client) { ... } }`.
+  `visible` is optional.
+- **New popup:** build it on `TaskbarPopup`. Nothing needs registering.
+- **Another kind of window:** declare one `TaskbarMember { window: ... }` in it.
+  The tests fail if a window has none. Don't add a focus grab of its own.
 
 ## Runner & Tests
 
