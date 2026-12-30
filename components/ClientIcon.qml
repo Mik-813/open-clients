@@ -8,11 +8,13 @@ Item {
 
   Image {
     anchors.centerIn: parent
-    width: parent.width * 0.5
-    height: parent.height * 0.5
+    // About half the tile, with an equal whole number of pixels on both sides.
+    width: parent.width - 2 * Math.floor(parent.width / 4)
+    height: parent.height - 2 * Math.floor(parent.height / 4)
     source: root.source
-    sourceSize.width: width * 3
-    sourceSize.height: height * 3
+    // Scaling down by more than two skips pixels and makes the edges jagged.
+    sourceSize.width: width * 2
+    sourceSize.height: height * 2
     fillMode: Image.PreserveAspectFit
     // Cached icons are small local files; loading them at once avoids an empty frame.
     asynchronous: false
