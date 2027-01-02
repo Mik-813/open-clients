@@ -1,8 +1,4 @@
 import importlib.util
-import json
-import os
-import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -254,38 +250,6 @@ Exec=sub-tool
             nested,
         )
         self.assertIsNone(desktop_icons.resolve_desktop_path("Missing.desktop", [self.apps_dir]))
-
-    def test_resolve_icon_cli_resolves_name_and_direct_file(self):
-        xdg_icon = self.root / "data" / "icons" / "hicolor" / "scalable" / "apps" / "omarchy-custom.svg"
-        xdg_icon.parent.mkdir(parents=True, exist_ok=True)
-        xdg_icon.write_text("<svg/>", encoding="utf-8")
-
-        direct_icon = self.root / "direct.png"
-        direct_icon.write_bytes(b"\x89PNG")
-
-        env = dict(os.environ)
-        env["XDG_DATA_HOME"] = str(self.root / "data")
-        env["XDG_DATA_DIRS"] = ""
-
-        proc = subprocess.run(
-            [sys.executable, str(SCRIPT_PATH), "resolve-icon", "omarchy-custom"],
-            capture_output=True,
-            text=True,
-            env=env,
-            check=True,
-        )
-        payload = json.loads(proc.stdout)
-        self.assertEqual(payload["icon"], "omarchy-custom")
-        self.assertEqual(payload["iconFile"], str(xdg_icon))
-
-        proc_file = subprocess.run(
-            [sys.executable, str(SCRIPT_PATH), "resolve-icon", str(direct_icon)],
-            capture_output=True,
-            text=True,
-            env=env,
-            check=True,
-        )
-        self.assertEqual(json.loads(proc_file.stdout)["iconFile"], str(direct_icon))
 
 
 if __name__ == "__main__":

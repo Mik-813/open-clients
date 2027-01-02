@@ -31,10 +31,13 @@ Item {
   property real verticalPadding: Style.space(6)
   property real minHeight: Style.space(58)
 
+  property var clientTitle: function(client) { return String(client.title || client.class || "") }
+  property var clientIconSource: function(client) { return "" }
+
   signal tileSelected(int index)
   signal restoreClient(string address)
-  signal iconCropped(string address, string originalSource, string cachedPath)
-  signal iconFailed(string address, string failedSource)
+  signal iconFailed(var client)
+  signal clientMenuRequested(var client, var tile)
 
   readonly property color hoverFill: Style.hoverFillFor(Color.bar.text, Color.accent, Color.urgent)
   readonly property var trayItems: SystemTray.items.values
@@ -258,8 +261,15 @@ Item {
     menu: root.activeTrayItem ? root.activeTrayItem.menu : null
   }
 
+  TaskbarMember {
+    window: trayMenuPopup
+    open: root.menuOpen
+    onDismissed: root.close()
+  }
   PopupCard {
     id: trayMenuPopup
+    // Without its own focus grab: the taskbar has one for all its windows.
+    triggerMode: "hover"
     anchorItem: root.activeTrayAnchor || root
     owner: root
     bar: popupHost
@@ -635,13 +645,8 @@ Item {
             active: tile.isWindow
             anchors.fill: parent
             sourceComponent: ClientIcon {
-              client: tile.modelData.client
-              onIconCropped: function(address, originalSource, cachedPath) {
-                root.iconCropped(address, originalSource, cachedPath)
-              }
-              onIconFailed: function(address, failedSource) {
-                root.iconFailed(address, failedSource)
-              }
+              source: root.clientIconSource(tile.modelData.client)
+              onFailed: root.iconFailed(tile.modelData.client)
             }
           }
           // Marks parked windows apart from real tray icons.
@@ -660,7 +665,7 @@ Item {
         PanelToolTip {
           visible: tileMouse.containsMouse && text !== ""
           text: tile.isWindow
-            ? String(tile.modelData.client.title || tile.modelData.client.class || "") + "\nClick to restore"
+            ? root.clientTitle(tile.modelData.client) + "\nClick to restore, right-click to choose its icon"
             : String(tile.modelData.item.tooltipTitle || tile.modelData.item.title || tile.modelData.item.id || "")
         }
 
@@ -671,14 +676,15 @@ Item {
           acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
           cursorShape: Qt.PointingHandCursor
           onPressed: function(mouse) {
-            if (mouse.button !== Qt.RightButton || tile.isWindow) return
+            if (mouse.button !== Qt.RightButton) return
+            if (tile.isWindow) { root.clientMenuRequested(tile.modelData.client, tile); return }
             root.tileSelected(tile.index)
             root.openTrayMenu(tile.modelData.item, tile, mouse)
             mouse.accepted = true
           }
           onClicked: function(mouse) {
             if (tile.isWindow) {
-              if (mouse.button !== Qt.MiddleButton) root.restoreClient(String(tile.modelData.client.address))
+              if (mouse.button === Qt.LeftButton) root.restoreClient(String(tile.modelData.client.address))
               return
             }
             var item = tile.modelData.item

@@ -165,6 +165,12 @@ hl.define_submap("tray-menu", function()
   o.bind("SUPER + comma", "Dismiss, invoke, or focus last notification", { ipc = "notifications.act" })
   o.bind("SUPER + comma", "Hide taskbar overlay", tray_menu("hideOverlay"))
   hl.bind("Escape", tray_menu_close, { description = "Tray menu: close" })
+  -- catchall matches the mouse too, and would close the menu and swallow the
+  -- click before it reaches a row. It only fires when no other bind matches, so
+  -- claim the buttons and wheel here and pass them through to the popup.
+  for _, key in ipairs({ "mouse:272", "mouse:273", "mouse:274", "mouse_up", "mouse_down", "mouse_left", "mouse_right" }) do
+    hl.bind(key, function() end, { non_consuming = true })
+  end
   hl.bind("catchall", tray_menu_close)
 end)
 

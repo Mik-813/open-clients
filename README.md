@@ -10,6 +10,10 @@ numbered slots and provides slot navigation, movement, and close actions.
   (`SUPER + '`, right-click for settings) and a gear for the taskbar settings.
 - `components/` - reusable QML components:
   - `ClientIcon.qml` - client icon rendering.
+  - `PopupMenu.qml` - right-click menu made from a list of options.
+  - `IconChooser.qml` - icon search and grid behind **Choose icon**.
+  - `TaskbarPopup.qml` - base of the popups beside the sidebar; `PopupLabel.qml` is their text style.
+  - `TaskbarMember.qml` - makes a window part of the taskbar (see [Popups](#popups)).
   - `MediaPlayer.qml` - full-width MPRIS player band (browser music, Spotify, ...) with blurred cover art,
     seek bar, controls and source chips.
   - `VisualSnow.qml` - switches on the static-noise screen shader in `layouts/visual-snow.lua`.
@@ -17,12 +21,13 @@ numbered slots and provides slot navigation, movement, and close actions.
   - `TraySlot.qml` - slot 0: system tray plus windows parked on `special:tray`, pinned under the slot list.
   - `SidebarDock.qml` - clock and settings gear docked at the bottom of the sidebar.
   - `SettingsWindow.qml` - taskbar mode and overlay timeout settings.
-- `lib/` - JavaScript helpers for slot operations, client icon lookup/cache, player source lookup, media artwork tint, visual snow state, per-display spaces, and taskbar modes.
-- `scripts/` - icon processing and `.desktop` launch attribution utilities (`crop-icon.py`, `desktop-icons.py`) plus offline Docker tool containers (`scripts/test/`, `scripts/lint/`).
+- `state/` - `TaskbarWindows.qml`, the shared list of taskbar windows behind outside-click closing.
+- `lib/` - JavaScript helpers for slot operations, client icon helpers, popups, icon chooser searches, player source lookup, media artwork tint, visual snow state, per-display spaces, and taskbar modes.
+- `scripts/` - icon finder and cache (`client-icons.py`) and `.desktop` launch attribution (`desktop-icons.py`) plus offline Docker tool containers (`scripts/test/`, `scripts/lint/`).
 - `script/` + `run.sh` - modular project runner with interactive TUI for host setup/restoration, status, reload, lint, and tests (see `docs/runner.md`).
 - `layouts/` - Hyprland Lua files shipped alongside the plugin (`splitstack.lua`, post-toggles `hypr-setup.lua`, plugin `bindings.lua`, and `visual-snow.lua`).
 - `hooks/post-update.d/` - Omarchy post-update hook keeping `lua:splitstack` active after `omarchy update`.
-- `tests/` - Node.js tests for the JavaScript helpers, Lua tests for the layout, and Python tests for `.desktop` icon attribution.
+- `tests/` - Node.js and QML tests for the JavaScript helpers and taskbar windows, Lua tests for the layout, and Python tests for `.desktop` icon attribution.
 - `manifest.json` - Omarchy plugin metadata.
 
 `~/.config/hypr/splitstack.lua` is a compatibility loader for the layout in
@@ -136,8 +141,11 @@ reload); with animations off, every transition is instant.
 | `SUPER + \` | shows the tray until its menu closes |
 | `SUPER + 1-9`, `SUPER + SHIFT + 0-9`, `SUPER + W` | shows nothing |
 
+The shown segment floats: it has the same border, corner radius and distance
+from the screen edges as the popups.
+
 An overlay disappears 1 second after the last key press. The countdown pauses
-while the pointer is over it or a tray menu is open.
+while the pointer is over it or a menu is open.
 
 ![Overlay mode: the tray kept up by its open menu](docs/images/mode-overlay-tray-menu.png)
 
@@ -173,9 +181,9 @@ selection border (75% icon opacity) after the tray blurs. Left click activates
 middle click is secondary activate, and hovering shows the item name.
 
 Besides tray apps, the row lists windows parked on the hidden
-`special:tray` workspace (they leave the slots). Clicking a parked window, or
-opening it from the keyboard, moves it back to the current workspace into a
-slot and focuses it.
+`special:tray` workspace (they leave the slots). Left-clicking a parked window,
+or opening it from the keyboard, moves it back to the current workspace into a
+slot and focuses it. Right-clicking it opens the [icon menu](#client-icons).
 
 While the tray is selected, left-clicking inside an app window selects that
 window's slot (even if it was already focused). `splitstack.lua` installs a
@@ -232,7 +240,8 @@ Tray and slot/taskbar keys (`SUPER + [ / ]`, `SUPER + \`, `SUPER + Tab`,
   wraps).
 - `Enter/Right/L/Space` - trigger the row, or enter its submenu.
 - `Left/H/Backspace` - back out of a submenu; closes the menu at the top level.
-- `Escape`, `SUPER + \`, or any other key - close the menu.
+- `Escape`, `SUPER + \`, or any other key - close the menu. Mouse clicks and
+  the wheel go to the menu as usual.
 
 IPC: `trayPrev`, `trayNext`, `openTrayMenu`, `activateTraySelection`,
 `sendSelectedToTray`, `sendActiveToTray`, `restoreFromTray <address>`,
@@ -240,15 +249,38 @@ IPC: `trayPrev`, `trayNext`, `openTrayMenu`, `activateTraySelection`,
 `trayClickOff <address>`, `trayMenuMove <1|-1>`, `trayMenuActivate`,
 `trayMenuBack`, `trayMenuClose`.
 
-### Client icons (`.desktop` priority)
+### Client icons
 
-When an application is launched from a `.desktop` entry (detected automatically
-from `wayland-wm-app-daemon` launches and `/proc/<pid>` `GIO_LAUNCHED_DESKTOP_FILE`
-environment metadata, or via IPC), the `.desktop` entry's `Icon=` takes highest
-priority over heuristic icon search, overwrites any previously cached/cropped
-icon for that `class|initialClass` pair, and persists permanently in
-`~/.local/state/omarchy/open-clients/desktop-icons.json`. Heuristic search is
-used only as a fallback when no `.desktop` icon has been recorded for a client.
+`scripts/client-icons.py` splits icon names and the client's `class` and
+`initialClass` into words, scores every icon by the words they share (rare words
+count more) and takes the best match if it is good enough. An app's own launcher
+counts as a strong hint, and the title is used only when the class finds nothing.
+A client without a match shows a generic icon and is searched again when its
+class or title changes, at most once every 10 seconds for title changes.
+
+Icons are trimmed, scaled to 112x112 and centred on 128x128 (needs ImageMagick 7).
+The margin keeps their edges from being cut. They are cached, so each client is
+looked up once and later loads read the cache. After an update that draws icons
+differently, the next load draws the cached ones again, including hand-picked ones:
+
+- `~/.cache/omarchy/open-clients/icons.json` - icons found automatically.
+- `~/.local/state/omarchy/open-clients/picked-icons.json` - icons chosen by
+  hand, in the menu below or with `setDesktopIcon`; these always win.
+
+To choose an icon by hand, right-click a window in a slot or a parked window in
+the tray and click **Choose icon**. The chooser reads the icons on this system each
+time it opens and shows up to 60 that suit the app, best first; the search field
+finds any other icon by name. Click an icon, or select it with Tab and the up and
+down arrows and press Enter. It is trimmed and scaled like the others, shown at
+once and kept for later launches, for every window with the same `class` and
+`initialClass`. **Use automatic icon** undoes the choice.
+
+**Refresh icons** in the settings window finds the automatic icons again, for
+example after installing an icon theme, and keeps the ones set by hand. The old
+icons stay visible until the new ones are ready, or if the refresh fails. An app
+that no longer has a match gets the generic icon.
+
+Icons set by hand in older versions (`desktop-icons.json`) are not imported.
 
 IPC:
 
@@ -290,6 +322,20 @@ exits.
 
 The service is `keepLoaded`, so changes to `OpenClients.qml` or its components
 need `omarchy restart shell` (or `./run.sh reload`) rather than a plugin hot-reload.
+
+## Popups
+
+Every window of the taskbar counts as part of it: clicking one never closes a
+popup as an outside click. A click anywhere else closes whatever is open, and so
+does a press on the sidebar.
+
+- **New option in the right-click menu:** add an entry to `options` of
+  `clientMenu` in `OpenClients.qml`:
+  `{ label: "Text", visible: function(client) { ... }, run: function(client) { ... } }`.
+  `visible` is optional.
+- **New popup:** build it on `TaskbarPopup`. Nothing needs registering.
+- **Another kind of window:** declare one `TaskbarMember { window: ... }` in it.
+  The tests fail if a window has none. Don't add a focus grab of its own.
 
 ## Runner & Tests
 

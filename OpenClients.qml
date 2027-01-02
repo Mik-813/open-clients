@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Effects
 import QtQuick.Shapes
 import Quickshell
 import Quickshell.Hyprland
@@ -15,6 +16,7 @@ import "lib/SnowState.js" as SnowState
 import "lib/SplitColor.js" as SplitColor
 import "lib/TaskbarMode.js" as TaskbarMode
 import "components" as Components
+import "state" as State
 
 Item {
   id: root
@@ -176,7 +178,15 @@ Item {
   property bool overlayHovered: false
 
   onOverlayHoveredChanged: syncOverlayTimer()
-  onActiveTrayMenuChanged: syncOverlayTimer()
+  readonly property bool popupOpen: State.TaskbarWindows.anyOpen
+  onPopupOpenChanged: syncOverlayTimer()
+
+  // The only outside-click handling of the taskbar, for all its windows.
+  HyprlandFocusGrab {
+    active: State.TaskbarWindows.grabbing
+    windows: State.TaskbarWindows.windows
+    onCleared: State.TaskbarWindows.dismiss()
+  }
 
   function setTaskbarMode(mode) {
     mode = String(mode || "").trim()
@@ -200,7 +210,7 @@ Item {
   }
 
   function openSettings() {
-    if (activeTrayMenu) activeTrayMenu.close()
+    State.TaskbarWindows.dismiss()
     hideOverlay()
     settingsOpen = true
     return "opened"
@@ -232,7 +242,7 @@ Item {
   }
 
   function syncOverlayTimer() {
-    if (!overlaySegment || overlayHovered || activeTrayMenu) overlayTimer.stop()
+    if (!overlaySegment || overlayHovered || popupOpen) overlayTimer.stop()
     else overlayTimer.restart()
   }
 
@@ -276,12 +286,30 @@ Item {
 
   Components.SettingsWindow { service: root }
 
-  // ---- Persistent .desktop icon registry ----------------------------------
+  // ---- Client icons -------------------------------------------------------
 
-  readonly property string desktopIconsDir: (Quickshell.env("XDG_STATE_HOME") || (Quickshell.env("HOME") + "/.local/state")) + "/omarchy/open-clients"
   readonly property string desktopIconsScript: Quickshell.env("HOME") + "/.config/omarchy/plugins/mik.open-clients/scripts/desktop-icons.py"
-  property bool desktopIconsLoaded: false
-  property bool desktopIconsSaveQueued: false
+  readonly property string clientIconsScript: Quickshell.env("HOME") + "/.config/omarchy/plugins/mik.open-clients/scripts/client-icons.py"
+  // Shortest time between two searches for a client whose title keeps changing.
+  readonly property int iconRetryInterval: 10000
+  readonly property string iconBackground: bgLuminance > 0.5 ? "light" : "dark"
+  onIconBackgroundChanged: runIconCommand("load", {})
+  // Normalized icons by "class|initialClass", as printed by client-icons.py.
+  property var iconsByKey: ({})
+  property bool iconsLoaded: false
+  // Everything below is keyed by normalized window address.
+  property var titlesByAddress: ({})
+  property var iconMisses: ({})
+  property var iconSearches: ({})
+  property var launchersByAddress: ({})
+  property var iconCommands: []
+  property var activeIconCommand: null
+  readonly property bool iconsRefreshing: [activeIconCommand].concat(iconCommands).some(function(command) {
+    return command && command.name === "refresh"
+  })
+  property bool iconRefreshFailed: false
+  property var failedImages: ({})
+  property var imagesToRestore: []
   // Maps normalized window address -> provisional launch record matched at openwindow.
   property var pendingDesktopByAddress: ({})
   // Tracks already-seen window addresses and probed PIDs across hyprctl refreshes.
@@ -289,102 +317,167 @@ Item {
   property var probedPids: ({})
   property var queuedProbePids: []
   property var queuedDesktopRefs: []
-  property var queuedIconLookups: []
-  property var activeIconLookup: null
 
-  function loadDesktopIconsFile(raw) {
-    var count = ClientIcons.loadDesktopIcons(raw)
-    desktopIconsLoaded = true
-    if (count > 0) refreshAllClientIcons()
-    if (desktopIconsSaveQueued) {
-      desktopIconsSaveQueued = false
-      saveDesktopIcons()
-    }
+  function titleFor(client) {
+    var title = titlesByAddress[normalizeAddress(client.address)]
+    return String((title === undefined ? client.title : title) || client.class || "")
   }
 
-  function saveDesktopIcons() {
-    if (!desktopIconsLoaded) {
-      desktopIconsSaveQueued = true
-      return
-    }
-    desktopIconsSaveDebounce.pending = ClientIcons.exportDesktopIcons()
-    desktopIconsSaveDebounce.restart()
+  // Empty while the icon is being looked up, so nothing is swapped on screen.
+  function iconSourceFor(client) {
+    var entry = ClientIcons.iconEntry(iconsByKey, client)
+    if (entry) return ClientIcons.imageUrl(entry)
+    return iconMisses[normalizeAddress(client.address)] ? Quickshell.iconPath("application-x-executable") : ""
   }
 
+  // Titles change often, so they are updated in place instead of replacing the clients.
+  function updateTitles(live) {
+    var next = ClientIcons.updatedTitles(titlesByAddress, live, normalizeAddress)
+    if (next === titlesByAddress) return
+    titlesByAddress = next
+    clients.concat(trayClients).forEach(function(client) {
+      var title = next[normalizeAddress(client.address)]
+      if (title !== undefined) client.title = title
+    })
+    findMissingIcons()
+  }
+
+  // One search at a time: finishIconCommand looks again for whatever changed meanwhile.
+  function findMissingIcons() {
+    var searching = activeIconCommand && activeIconCommand.name === "find"
+      || iconCommands.some(function(command) { return command.name === "find" })
+    if (!iconsLoaded || searching) return
+    var requests = []
+    var addresses = []
+    var delays = []
+    var now = Date.now()
+    clients.concat(trayClients).forEach(function(client) {
+      var entry = ClientIcons.iconEntry(iconsByKey, client)
+      if (client.provisional || entry && !entry.outdated) return
+      var address = normalizeAddress(client.address)
+      var request = ClientIcons.searchRequest(client, launchersByAddress[address])
+      var record = ClientIcons.searchRecord(request, now)
+      var delay = ClientIcons.searchDelay(iconSearches[address], record, iconRetryInterval)
+      if (delay > 0) delays.push(delay)
+      if (delay !== 0) return
+      iconSearches[address] = record
+      requests.push(request)
+      addresses.push(address)
+    })
+    iconRetryTimer.stop()
+    if (delays.length) {
+      iconRetryTimer.interval = Math.min.apply(null, delays)
+      iconRetryTimer.start()
+    }
+    if (requests.length) runIconCommand("find", { clients: requests }, addresses)
+  }
+
+  // Finds every icon again except the hand-picked ones. The current icons stay until then.
+  function refreshIcons() {
+    if (iconsRefreshing) return
+    iconRefreshFailed = false
+    var searchable = clients.concat(trayClients).filter(function(client) { return !client.provisional })
+    var addresses = searchable.map(function(client) { return normalizeAddress(client.address) })
+    var requests = searchable.map(function(client, index) {
+      return ClientIcons.searchRequest(client, launchersByAddress[addresses[index]])
+    })
+    runIconCommand("refresh", { clients: requests, broken: Object.keys(failedImages) }, addresses)
+  }
+
+  // Searches the latest title once the wait is over, even if nothing else happens.
   Timer {
-    id: desktopIconsSaveDebounce
-    property string pending: ""
-    interval: 150
-    repeat: false
-    onTriggered: {
-      if (!desktopIconsMkdir.running) desktopIconsMkdir.running = true
-      else desktopIconsFile.setText(pending)
+    id: iconRetryTimer
+    onTriggered: root.findMissingIcons()
+  }
+
+  // Commands run one at a time, in order.
+  function runIconCommand(name, request, addresses) {
+    iconCommands = iconCommands.concat([{ name: name, request: request, addresses: addresses || [] }])
+    startIconCommand()
+  }
+
+  function startIconCommand() {
+    if (activeIconCommand || !iconCommands.length) return
+    activeIconCommand = iconCommands[0]
+    iconCommands = iconCommands.slice(1)
+    var request = Object.assign({ background: iconBackground }, activeIconCommand.request)
+    clientIconsProcess.command = ["python3", clientIconsScript, activeIconCommand.name, JSON.stringify(request)]
+    clientIconsProcess.running = true
+  }
+
+  function finishIconCommand(raw) {
+    var command = activeIconCommand
+    activeIconCommand = null
+    var icons = null
+    try { icons = JSON.parse(raw).icons } catch (error) {}
+    var refresh = command.name === "refresh"
+    if (icons) {
+      var partial = refresh || command.name === "find" || command.name === "pick"
+      iconsByKey = partial
+        ? ClientIcons.mergeIcons(iconsByKey, icons, command.request.clients || [], refresh) : icons
     }
+    if (!icons && command.name === "pick")
+      Quickshell.execDetached(["notify-send", "Open Clients", "That icon could not be used. Choose another one."])
+    if (command.addresses.length) {
+      var misses = Object.assign({}, iconMisses)
+      command.addresses.forEach(function(address) { misses[address] = true })
+      iconMisses = misses
+    }
+    if (command.name !== "find") {
+      if (command.name === "load") iconsLoaded = true
+      iconSearches = ({})
+    }
+    if (refresh) {
+      iconRefreshFailed = !icons
+      if (icons) failedImages = ({})
+      command.addresses.forEach(function(address, index) {
+        iconSearches[address] = ClientIcons.searchRecord(command.request.clients[index], Date.now())
+      })
+    }
+    findMissingIcons()
+    startIconCommand()
   }
 
   Process {
-    id: desktopIconsMkdir
-    command: ["mkdir", "-p", root.desktopIconsDir]
-    onExited: function(exitCode) {
-      if (exitCode === 0 && desktopIconsSaveDebounce.pending)
-        desktopIconsFile.setText(desktopIconsSaveDebounce.pending)
-    }
+    id: clientIconsProcess
+    command: []
+    stdout: StdioCollector { id: clientIconsOut; waitForEnd: true }
+    onExited: root.finishIconCommand(clientIconsOut.text)
   }
 
-  FileView {
-    id: desktopIconsFile
-    path: root.desktopIconsDir + "/desktop-icons.json"
-    printErrors: false
-    atomicWrites: true
-    onLoaded: root.loadDesktopIconsFile(text())
-    onLoadFailed: root.loadDesktopIconsFile("{}")
+  // A cached image is gone. Several can fail at once, so they are restored together,
+  // and each image only once, so a broken one cannot cause endless reloads.
+  function handleIconFailed(client) {
+    var entry = ClientIcons.iconEntry(iconsByKey, client)
+    if (!entry || failedImages[entry.image]) return
+    failedImages[entry.image] = true
+    imagesToRestore.push(entry.image)
+    Qt.callLater(restoreFailedIcons)
   }
 
-  function refreshAllClientIcons() {
-    var entries = DesktopEntries.applications.values || []
-    function updateList(list) {
-      var changed = false
-      var next = list.map(function(client) {
-        var resolved = ClientIcons.sourceFor(client, entries, Quickshell.iconPath)
-        if (String(client.icon || "") === String(resolved)) return client
-        changed = true
-        var copy = ({})
-        for (var k in client) copy[k] = client[k]
-        copy.icon = resolved
-        return copy
-      })
-      return changed ? next : null
-    }
-    var nextClients = updateList(clients)
-    if (nextClients) clients = nextClients
-    var nextTray = updateList(trayClients)
-    if (nextTray) trayClients = nextTray
+  // Dropping the entries first makes the images reload, as their paths stay the same.
+  function restoreFailedIcons() {
+    var next = ({})
+    for (var key in iconsByKey)
+      if (imagesToRestore.indexOf(iconsByKey[key].image) < 0) next[key] = iconsByKey[key]
+    imagesToRestore = []
+    iconsByKey = next
+    runIconCommand("load", {})
   }
 
-  function bindDesktopIcon(client, launch) {
-    if (!client || !launch) return false
-    var icon = String(launch.icon || launch.iconFile || "").trim()
-    if (!icon) return false
-    if (!ClientIcons.persistentKey(client)) return false
-    var changed = ClientIcons.setDesktopIcon(client, icon, launch)
-    if (changed) saveDesktopIcons()
-    return changed
+  // A launcher is one more hint for the finder; it never replaces an icon.
+  function offerLauncher(client, launch) {
+    if (!launch || (!launch.icon && !launch.iconFile)) return
+    launchersByAddress[normalizeAddress(client.address)] = launch
+    findMissingIcons()
   }
 
   function applyDesktopLaunch(launch) {
-    if (!launch || (!launch.icon && !launch.iconFile)) return false
+    if (!launch || (!launch.icon && !launch.iconFile)) return
     ClientIcons.recordPendingLaunch(launch, Date.now())
-    // Immediately bind and overwrite icons for any already-open matching window
-    // (handles single-instance handoff apps and already-running clients).
-    var anyChanged = false
-    var all = clients.concat(trayClients)
-    for (var i = 0; i < all.length; i++) {
-      if (ClientIcons.findExactLaunchMatch(all[i], launch)) {
-        if (bindDesktopIcon(all[i], launch)) anyChanged = true
-      }
-    }
-    if (anyChanged) refreshAllClientIcons()
-    return true
+    clients.concat(trayClients).forEach(function(client) {
+      if (ClientIcons.findExactLaunchMatch(client, launch)) offerLauncher(client, launch)
+    })
   }
 
   function handleDesktopWatchLine(line) {
@@ -435,7 +528,6 @@ Item {
   function handlePidProbeResult(raw) {
     var parsed
     try { parsed = JSON.parse(String(raw || "{}")) } catch (e) { return }
-    var anyChanged = false
     var all = clients.concat(trayClients)
     for (var i = 0; i < all.length; i++) {
       var client = all[i]
@@ -443,9 +535,8 @@ Item {
       if (!pidStr || !Object.prototype.hasOwnProperty.call(parsed, pidStr)) continue
       var probe = parsed[pidStr]
       if (!ClientIcons.shouldAcceptPidAttribution(client, probe)) continue
-      if (bindDesktopIcon(client, probe)) anyChanged = true
+      offerLauncher(client, probe)
     }
-    if (anyChanged) refreshAllClientIcons()
   }
 
   Process {
@@ -484,79 +575,25 @@ Item {
     }
   }
 
-  function queueIconFileLookup(pkey, iconName) {
-    if (!pkey || !iconName) return
-    queuedIconLookups = queuedIconLookups.concat([{ key: pkey, icon: iconName }])
-    if (!iconResolveProcess.running) flushIconResolveQueue()
+  // The newest data of a client: an open menu may hold one without its initialClass.
+  function liveClient(client) {
+    return clients.concat(trayClients).find(function(other) { return isSameAddress(other.address, client.address) }) || client
   }
 
-  function flushIconResolveQueue() {
-    if (iconResolveProcess.running || !queuedIconLookups.length) return
-    var next = queuedIconLookups[0]
-    queuedIconLookups = queuedIconLookups.slice(1)
-    activeIconLookup = next
-    iconResolveProcess.command = ["python3", root.desktopIconsScript, "resolve-icon", next.icon]
-    iconResolveProcess.running = true
-  }
-
-  function handleIconResolveResult(raw) {
-    var lookup = activeIconLookup
-    activeIconLookup = null
-    if (!lookup) return
-    var parsed
-    try { parsed = JSON.parse(String(raw || "{}")) } catch (e) { return }
-    var resolved = String(parsed.iconFile || "").trim()
-    if (!resolved) return
-    var current = ClientIcons.getDesktopIcon(lookup.key)
-    if (!current || current.desktopId !== "ipc" || current.icon !== lookup.icon) return
-    if (ClientIcons.setDesktopIcon(lookup.key, lookup.icon, {
-      desktopId: "ipc",
-      iconFile: resolved,
-      updatedAt: current.updatedAt
-    })) {
-      saveDesktopIcons()
-      refreshAllClientIcons()
-    }
-  }
-
-  Process {
-    id: iconResolveProcess
-    command: []
-    stdout: StdioCollector { id: iconResolveOut; waitForEnd: true }
-    onExited: function(exitCode) {
-      if (exitCode === 0) root.handleIconResolveResult(iconResolveOut.text)
-      else root.activeIconLookup = null
-      if (root.queuedIconLookups.length) root.flushIconResolveQueue()
-    }
-  }
-
-  function setDesktopIconForPair(clientClass, initialClass, icon) {
-    var pkey = ClientIcons.makeKey(clientClass, initialClass)
-    if (!pkey) return "error: class or initialClass required"
-    var iconStr = String(icon || "").trim()
-    if (!iconStr) return "error: icon required"
-    var changed = ClientIcons.setDesktopIcon(pkey, iconStr, { desktopId: "ipc", updatedAt: Date.now() })
-    if (changed) saveDesktopIcons()
-    refreshAllClientIcons()
-    if (iconStr.charAt(0) !== "/" && iconStr.indexOf("file://") !== 0 && iconStr.indexOf("image://") !== 0) {
-      queueIconFileLookup(pkey, iconStr)
-    }
+  function pickIconForPair(clientClass, initialClass, icon) {
+    var pair = { class: clientClass, initialClass: initialClass, icon: String(icon || "").trim() }
+    if (!ClientIcons.clientKey(pair)) return "error: class or initialClass required"
+    if (!pair.icon) return "error: icon required"
+    runIconCommand("pick", pair)
     return "ok"
   }
 
-  function clearDesktopIconForPair(clientClass, initialClass) {
-    var pkey = ClientIcons.makeKey(clientClass, initialClass)
-    if (!pkey) return "error: class or initialClass required"
-    var removed = ClientIcons.clearDesktopIcon(pkey)
-    if (removed) {
-      saveDesktopIcons()
-      refreshAllClientIcons()
-    }
-    return removed ? "ok" : "not found"
-  }
-
-  function handleIconFailed(address, failedSource) {
-    if (ClientIcons.markBrokenFile(failedSource)) refreshAllClientIcons()
+  function unpickIconForPair(clientClass, initialClass) {
+    var pair = { class: clientClass, initialClass: initialClass }
+    var entry = ClientIcons.iconEntry(iconsByKey, pair)
+    if (!entry || entry.kind !== "picked") return "not found"
+    runIconCommand("unpick", pair)
+    return "ok"
   }
 
   // ---- Tray state ---------------------------------------------------------
@@ -655,6 +692,9 @@ Item {
     var items = trayItemCount()
     if (index >= items) return restoreFromTray(trayClients[index - items].address)
     hideTrayPreview(true, true)
+    // Replacing an open popup makes Hyprland refocus a window, which must not
+    // take the selection from the tray: that would close its menu again.
+    if (State.TaskbarWindows.grabbing) guardTrayFocus(ws, "", 400)
     trayMenuRequested(ws, index)
     if (activeTrayMenu) setSelectedFor(ws, traySlot)
     return activeTrayMenu ? "menu" : "activated"
@@ -1358,10 +1398,6 @@ Item {
       var nextPending = Object.assign({}, pendingDesktopByAddress)
       nextPending[normalizeAddress(address)] = matchedLaunch
       pendingDesktopByAddress = nextPending
-      var optimisticIcon = ClientIcons.resolveDesktopEntry(matchedLaunch, Quickshell.iconPath)
-      client.icon = optimisticIcon || ClientIcons.sourceFor(client, DesktopEntries.applications.values || [], Quickshell.iconPath)
-    } else {
-      client.icon = ClientIcons.sourceFor(client, DesktopEntries.applications.values || [], Quickshell.iconPath)
     }
     var slots = copySlots(slotsFor(ws))
     var destination = slotForNewClient(ws, slots)
@@ -1523,9 +1559,10 @@ Item {
     var visible = live.filter(function(client) { return !root.isTrayClient(client) && !root.isTrayPreview(client.address) })
 
     var signature = JSON.stringify(live.map(function(client) {
-      return [client.address, client.workspace && client.workspace.id, client.title,
+      return [client.address, client.workspace && client.workspace.id,
         client.class, client.initialClass]
     }))
+    updateTitles(live)
     if (signature === lastSnapshot) return
     lastSnapshot = signature
 
@@ -1550,15 +1587,13 @@ Item {
 
       var pendingLaunch = pendingDesktopByAddress[normAddr]
       if (pendingLaunch) {
-        // Consume the pending launch and persist under the real (class, initialClass).
+        // Consume the pending launch; the finder uses it as a hint.
         ClientIcons.matchPendingLaunch(client, nowMs, true)
-        bindDesktopIcon(client, pendingLaunch)
+        launchersByAddress[normAddr] = pendingLaunch
       } else if (!knownAddresses[normAddr]) {
         var matched = ClientIcons.matchPendingLaunch(client, nowMs, true)
-        if (matched) bindDesktopIcon(client, matched)
+        if (matched) launchersByAddress[normAddr] = matched
       }
-
-      client.icon = ClientIcons.sourceFor(client, DesktopEntries.applications.values || [], Quickshell.iconPath)
     })
 
     for (var addrKey in pendingDesktopByAddress) {
@@ -1575,8 +1610,15 @@ Item {
     probedPids = nextProbedPids
     if (newPidsToProbe.length) queuePidProbe(newPidsToProbe)
 
+    var iconStates = [iconSearches, iconMisses, launchersByAddress]
+    iconStates.forEach(function(byAddress) {
+      for (var gone in byAddress)
+        if (!nextKnown[gone]) delete byAddress[gone]
+    })
+
     clients = visible
     trayClients = parked
+    findMissingIcons()
     clampTrayHighlight()
 
     for (var ws in pinnedByWorkspace)
@@ -1603,26 +1645,6 @@ Item {
       })
       if (history !== original) setHistoryFor(ws, history)
     }
-  }
-
-  function setCroppedIcon(address, originalSource, cachedPath) {
-    function patch(list) {
-      var next = list.slice()
-      for (var i = 0; i < next.length; i++) {
-        var client = next[i]
-        if (String(client.address) !== String(address) || String(client.icon) !== String(originalSource)) continue
-        var updated = ({})
-        for (var key in client) updated[key] = client[key]
-        updated.icon = cachedPath
-        next[i] = updated
-        return next
-      }
-      return null
-    }
-    var patchedClients = patch(clients)
-    if (patchedClients) { clients = patchedClients; return }
-    var patchedTray = patch(trayClients)
-    if (patchedTray) trayClients = patchedTray
   }
 
   // ---- IPC ----------------------------------------------------------------
@@ -1667,12 +1689,12 @@ Item {
     function snowSettings(): string { var d = ({ enabled: root.snowEnabled }); for (var k in root.snowSettings) d[k] = root.snowSettings[k]; return JSON.stringify(d) }
     function setSnow(key: string, value: string): string { return root.setSnowSetting(key, value) }
     function registerDesktopLaunch(desktopRef: string): string { return root.registerDesktopLaunchRef(desktopRef) }
-    function setDesktopIcon(clientClass: string, initialClass: string, icon: string): string { return root.setDesktopIconForPair(clientClass, initialClass, icon) }
-    function clearDesktopIcon(clientClass: string, initialClass: string): string { return root.clearDesktopIconForPair(clientClass, initialClass) }
-    function desktopIcons(): string { return JSON.stringify(ClientIcons.desktopIconsSnapshot()) }
+    function setDesktopIcon(clientClass: string, initialClass: string, icon: string): string { return root.pickIconForPair(clientClass, initialClass, icon) }
+    function clearDesktopIcon(clientClass: string, initialClass: string): string { return root.unpickIconForPair(clientClass, initialClass) }
+    function desktopIcons(): string { return JSON.stringify(root.iconsByKey) }
     function clientIcons(): string {
       return JSON.stringify(root.clients.concat(root.trayClients).map(function(c) {
-        return { address: c.address, class: c.class, initialClass: c.initialClass, pid: c.pid, icon: c.icon }
+        return { address: c.address, class: c.class, initialClass: c.initialClass, pid: c.pid, icon: root.iconSourceFor(c) }
       }))
     }
   }
@@ -1744,6 +1766,7 @@ Item {
 
   Component.onCompleted: {
     desktopLaunchWatcher.running = true
+    root.runIconCommand("load", {})
     root.scheduleSync()
     root.refreshAnimationsEnabled()
     root.syncTrayClickWatch(true)
@@ -1770,14 +1793,19 @@ Item {
         readonly property bool full: root.sidebarVisible
         readonly property bool showSlots: full || segment === "slots"
         readonly property bool showTray: full || segment === "tray"
+        // Overlay panes float like the popups: off the screen edges, with a border.
+        readonly property real gap: full ? 0 : Style.space(8)
+        readonly property real paneRadius: full ? 0 : Style.cornerRadius
 
         // Overlay mode keeps the window mapped, empty and click-through between
         // uses: unmapping on every overlay can crash Qt's Wayland client.
         visible: root.taskbarLoaded && root.taskbarMode !== TaskbarMode.HIDDEN
-        onShowTrayChanged: if (!showTray) closePopups()
+        onShowTrayChanged: if (!showTray) State.TaskbarWindows.dismiss(modelData)
+        onShowSlotsChanged: if (!showSlots) State.TaskbarWindows.dismiss(modelData)
         mask: full ? null : segmentRegion
         Region { id: segmentRegion; item: backdrop }
         anchors { top: true; bottom: true; right: true }
+        margins { top: gap; bottom: gap; right: gap }
         implicitWidth: Style.space(244)
         color: "transparent"
         surfaceFormat.opaque: false
@@ -1786,14 +1814,50 @@ Item {
         WlrLayershell.namespace: "mik-open-clients"
         WlrLayershell.layer: WlrLayer.Top
 
-        // Popups (tray menu, space editor) keep this panel in their focus grab
-        // so it stays usable while they are open, which means a press on the
-        // sidebar never clears the grab. Close them on any sidebar press; the
-        // passive handler sits on top and lets the press reach its target, so
-        // a right-click that opens a menu still does so after this runs.
-        function closePopups() {
-          traySlot.close()
-          spacesBar.editorOpen = false
+        Components.TaskbarMember { window: panel }
+        function openClientMenu(client, item) {
+          clientMenu.openFor(client, item.mapToItem(panel.contentItem, 0, 0).y)
+        }
+        Components.PopupMenu {
+          id: clientMenu
+          dockWindow: panel
+          dockInset: panel.full ? 0 : panel.width + panel.gap
+          dockGap: panel.gap
+          background: root.sidebarBackground
+          title: ClientIcons.clientName(subject)
+          options: [
+            {
+              label: "Choose icon",
+              run: function(client) {
+                var launcher = root.launchersByAddress[root.normalizeAddress(client.address)]
+                iconChooser.openFor(client, launcher, clientMenu.rowTop)
+              }
+            },
+            {
+              label: "Use automatic icon",
+              visible: function(client) {
+                var icon = ClientIcons.iconEntry(root.iconsByKey, client)
+                return Boolean(icon && icon.kind === "picked")
+              },
+              run: function(client) {
+                var live = root.liveClient(client)
+                root.unpickIconForPair(live.class, live.initialClass)
+              }
+            }
+          ]
+        }
+        Components.IconChooser {
+          id: iconChooser
+          dockWindow: panel
+          dockInset: panel.full ? 0 : panel.width + panel.gap
+          dockGap: panel.gap
+          script: root.clientIconsScript
+          background: root.sidebarBackground
+          currentIcon: client ? ClientIcons.iconEntry(root.iconsByKey, client) : null
+          onIconPicked: function(client, source) {
+            var live = root.liveClient(client)
+            root.pickIconForPair(live.class, live.initialClass, source)
+          }
         }
         // The visible area: the whole panel, or just the overlay's segment.
         Item {
@@ -1804,8 +1868,34 @@ Item {
           height: panel.full ? parent.height
             : panel.segment === "tray" ? traySlot.height
             : panel.segment === "slots" ? Math.min(slotsColumn.implicitHeight, parent.height) : 0
-          Rectangle { anchors.fill: parent; color: Color.bar.background }
-          Rectangle { anchors.fill: parent; color: "black"; opacity: root.dimOpacity }
+          Rectangle { anchors.fill: parent; radius: panel.paneRadius; color: Color.bar.background }
+          Rectangle { anchors.fill: parent; radius: panel.paneRadius; color: "black"; opacity: root.dimOpacity }
+        }
+        // The rows paint edge to edge: round them with the pane, border on top.
+        Rectangle {
+          id: paneShape
+          anchors.fill: backdrop
+          visible: false
+          radius: panel.paneRadius
+          layer.enabled: radius > 0
+        }
+        Component {
+          id: paneClip
+          MultiEffect {
+            maskEnabled: true
+            maskSource: paneShape
+            maskThresholdMin: 0.5
+            maskSpreadAtMin: 1.0
+          }
+        }
+        Rectangle {
+          anchors.fill: backdrop
+          z: 999
+          visible: !panel.full && panel.segment !== ""
+          radius: panel.paneRadius
+          color: "transparent"
+          border.width: 1
+          border.color: Util.alpha(Color.accent, Style.normalBorderAlpha)
         }
         Item {
           anchors.fill: backdrop
@@ -1815,12 +1905,18 @@ Item {
             onHoveredChanged: root.overlayHovered = hovered
           }
         }
+        // A press on any sidebar closes what is open. The passive handler lets the
+        // press reach its target, so a right-click then still opens a menu.
+        // Moving from the sidebar straight onto a client window makes Hyprland hand
+        // an open popup's keyboard to the sidebar, so Escape works here too.
         Item {
           anchors.fill: parent
           z: 1000
+          focus: true
+          Keys.onEscapePressed: State.TaskbarWindows.dismiss()
           PointHandler {
             acceptedButtons: Qt.AllButtons
-            onActiveChanged: if (active) panel.closePopups()
+            onActiveChanged: if (active) State.TaskbarWindows.dismiss()
           }
         }
 
@@ -1855,7 +1951,11 @@ Item {
             left: parent.left; right: parent.right
             top: panel.full ? spacesSeparator.bottom : parent.top
             bottom: panel.full ? traySlot.top : parent.bottom
+            // In overlay mode the list is exactly as tall as its pane.
+            bottomMargin: panel.full ? 0 : Math.max(0, parent.height - slotsColumn.implicitHeight)
           }
+          layer.enabled: panel.paneRadius > 0
+          layer.effect: paneClip
           contentWidth: width
           contentHeight: slotsColumn.implicitHeight
           clip: true
@@ -1896,7 +1996,9 @@ Item {
                 required property int index
                 readonly property var rows: root.rowsForSlot(panel.panelWs, index)
                 readonly property real rowHeight: Style.space(46)
-                height: Math.max(Style.space(58), rowHeight * Math.max(1, rows.length) + Style.space(12))
+                readonly property real rowGap: Style.space(4)
+                height: Math.max(Style.space(58), rowHeight * Math.max(1, rows.length)
+                  + rowGap * Math.max(0, rows.length - 1) + Style.space(12))
                 width: parent.width
                 readonly property bool isSelected: panel.selectedSlot === index
                 readonly property bool isPinned: {
@@ -1989,7 +2091,7 @@ Item {
                   Column {
                     width: parent.width - slotNumber.width - parent.spacing
                     anchors.verticalCenter: parent.verticalCenter
-                    spacing: Style.space(0)
+                    spacing: slot.rows.length > 1 ? slot.rowGap : 0
                     Text {
                       visible: !slot.rows.length
                       width: parent.width
@@ -2016,20 +2118,15 @@ Item {
                           anchors.verticalCenter: parent.verticalCenter
                           width: clientRow.height
                           height: clientRow.height
-                          client: clientRow.client
-                          onIconCropped: function(address, originalSource, cachedPath) {
-                            root.setCroppedIcon(address, originalSource, cachedPath)
-                          }
-                          onIconFailed: function(address, failedSource) {
-                            root.handleIconFailed(address, failedSource)
-                          }
+                          source: root.iconSourceFor(clientRow.client)
+                          onFailed: root.handleIconFailed(clientRow.client)
                         }
                         Text {
                           anchors.left: iconTile.right
                           anchors.leftMargin: 4
                           anchors.right: parent.right
                           anchors.verticalCenter: parent.verticalCenter
-                          text: String(clientRow.client.title || clientRow.client.class || "?")
+                          text: root.titleFor(clientRow.client) || "?"
                           color: clientRow.isPinnedClient ? root.splitColor : Color.bar.text
                           font.family: Style.font.family
                           font.pixelSize: Style.font.body
@@ -2042,9 +2139,12 @@ Item {
                         TapHandler { acceptedButtons: Qt.LeftButton; onTapped: root.focusClient(clientRow.client) }
                         MouseArea {
                           anchors.fill: parent
-                          acceptedButtons: Qt.MiddleButton
+                          acceptedButtons: Qt.MiddleButton | Qt.RightButton
                           propagateComposedEvents: false
-                          onPressed: root.closeClient(clientRow.client)
+                          onPressed: function(mouse) {
+                            if (mouse.button === Qt.RightButton) panel.openClientMenu(clientRow.client, clientRow)
+                            else root.closeClient(clientRow.client)
+                          }
                         }
                       }
                     }
@@ -2085,6 +2185,8 @@ Item {
           visible: panel.showTray
           anchors { left: parent.left; right: parent.right; bottom: panel.full ? bottomStack.top : parent.bottom }
           height: implicitHeight
+          layer.enabled: panel.paneRadius > 0
+          layer.effect: paneClip
           background: root.sidebarBackground
           animate: root.animationsEnabled
           selected: panel.selectedSlot === root.traySlot
@@ -2093,8 +2195,10 @@ Item {
           hiddenClients: root.trayClients
           onTileSelected: function(index) { root.trayHighlight = index }
           onRestoreClient: function(address) { root.restoreFromTray(address) }
-          onIconCropped: function(address, originalSource, cachedPath) { root.setCroppedIcon(address, originalSource, cachedPath) }
-          onIconFailed: function(address, failedSource) { root.handleIconFailed(address, failedSource) }
+          clientTitle: root.titleFor
+          clientIconSource: root.iconSourceFor
+          onIconFailed: function(client) { root.handleIconFailed(client) }
+          onClientMenuRequested: function(client, tile) { panel.openClientMenu(client, tile) }
           Connections {
             target: root
             function onTrayActivateRequested(ws, index) { if (ws === panel.panelWs) traySlot.activateEntry(index) }
@@ -2108,9 +2212,11 @@ Item {
           visible: panel.showSlots && slotsFlick.contentHeight > slotsFlick.height
           anchors.right: slotsFlick.right
           anchors.rightMargin: Style.space(2)
-          y: slotsFlick.y + slotsFlick.visibleArea.yPosition * slotsFlick.height
+          // Kept clear of rounded pane corners.
+          readonly property real trackHeight: slotsFlick.height - 2 * panel.paneRadius
+          y: slotsFlick.y + panel.paneRadius + slotsFlick.visibleArea.yPosition * trackHeight
           width: Style.space(3)
-          height: Math.max(Style.space(20), slotsFlick.visibleArea.heightRatio * slotsFlick.height)
+          height: Math.max(Style.space(20), slotsFlick.visibleArea.heightRatio * trackHeight)
           radius: width / 2
           color: Color.accent
           opacity: scrollAnim.running ? 0.7 : 0.25
