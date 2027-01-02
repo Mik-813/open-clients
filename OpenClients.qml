@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Effects
 import QtQuick.Shapes
 import Quickshell
 import Quickshell.Hyprland
@@ -1792,6 +1793,9 @@ Item {
         readonly property bool full: root.sidebarVisible
         readonly property bool showSlots: full || segment === "slots"
         readonly property bool showTray: full || segment === "tray"
+        // Overlay panes float like the popups: off the screen edges, with a border.
+        readonly property real gap: full ? 0 : Style.space(8)
+        readonly property real paneRadius: full ? 0 : Style.cornerRadius
 
         // Overlay mode keeps the window mapped, empty and click-through between
         // uses: unmapping on every overlay can crash Qt's Wayland client.
@@ -1801,6 +1805,7 @@ Item {
         mask: full ? null : segmentRegion
         Region { id: segmentRegion; item: backdrop }
         anchors { top: true; bottom: true; right: true }
+        margins { top: gap; bottom: gap; right: gap }
         implicitWidth: Style.space(244)
         color: "transparent"
         surfaceFormat.opaque: false
@@ -1816,7 +1821,8 @@ Item {
         Components.PopupMenu {
           id: clientMenu
           dockWindow: panel
-          dockInset: panel.full ? 0 : panel.width
+          dockInset: panel.full ? 0 : panel.width + panel.gap
+          dockGap: panel.gap
           background: root.sidebarBackground
           title: ClientIcons.clientName(subject)
           options: [
@@ -1843,7 +1849,8 @@ Item {
         Components.IconChooser {
           id: iconChooser
           dockWindow: panel
-          dockInset: panel.full ? 0 : panel.width
+          dockInset: panel.full ? 0 : panel.width + panel.gap
+          dockGap: panel.gap
           script: root.clientIconsScript
           background: root.sidebarBackground
           currentIcon: client ? ClientIcons.iconEntry(root.iconsByKey, client) : null
@@ -1861,8 +1868,34 @@ Item {
           height: panel.full ? parent.height
             : panel.segment === "tray" ? traySlot.height
             : panel.segment === "slots" ? Math.min(slotsColumn.implicitHeight, parent.height) : 0
-          Rectangle { anchors.fill: parent; color: Color.bar.background }
-          Rectangle { anchors.fill: parent; color: "black"; opacity: root.dimOpacity }
+          Rectangle { anchors.fill: parent; radius: panel.paneRadius; color: Color.bar.background }
+          Rectangle { anchors.fill: parent; radius: panel.paneRadius; color: "black"; opacity: root.dimOpacity }
+        }
+        // The rows paint edge to edge: round them with the pane, border on top.
+        Rectangle {
+          id: paneShape
+          anchors.fill: backdrop
+          visible: false
+          radius: panel.paneRadius
+          layer.enabled: radius > 0
+        }
+        Component {
+          id: paneClip
+          MultiEffect {
+            maskEnabled: true
+            maskSource: paneShape
+            maskThresholdMin: 0.5
+            maskSpreadAtMin: 1.0
+          }
+        }
+        Rectangle {
+          anchors.fill: backdrop
+          z: 999
+          visible: !panel.full && panel.segment !== ""
+          radius: panel.paneRadius
+          color: "transparent"
+          border.width: 1
+          border.color: Util.alpha(Color.accent, Style.normalBorderAlpha)
         }
         Item {
           anchors.fill: backdrop
@@ -1918,7 +1951,11 @@ Item {
             left: parent.left; right: parent.right
             top: panel.full ? spacesSeparator.bottom : parent.top
             bottom: panel.full ? traySlot.top : parent.bottom
+            // In overlay mode the list is exactly as tall as its pane.
+            bottomMargin: panel.full ? 0 : Math.max(0, parent.height - slotsColumn.implicitHeight)
           }
+          layer.enabled: panel.paneRadius > 0
+          layer.effect: paneClip
           contentWidth: width
           contentHeight: slotsColumn.implicitHeight
           clip: true
@@ -2148,6 +2185,8 @@ Item {
           visible: panel.showTray
           anchors { left: parent.left; right: parent.right; bottom: panel.full ? bottomStack.top : parent.bottom }
           height: implicitHeight
+          layer.enabled: panel.paneRadius > 0
+          layer.effect: paneClip
           background: root.sidebarBackground
           animate: root.animationsEnabled
           selected: panel.selectedSlot === root.traySlot
@@ -2173,9 +2212,11 @@ Item {
           visible: panel.showSlots && slotsFlick.contentHeight > slotsFlick.height
           anchors.right: slotsFlick.right
           anchors.rightMargin: Style.space(2)
-          y: slotsFlick.y + slotsFlick.visibleArea.yPosition * slotsFlick.height
+          // Kept clear of rounded pane corners.
+          readonly property real trackHeight: slotsFlick.height - 2 * panel.paneRadius
+          y: slotsFlick.y + panel.paneRadius + slotsFlick.visibleArea.yPosition * trackHeight
           width: Style.space(3)
-          height: Math.max(Style.space(20), slotsFlick.visibleArea.heightRatio * slotsFlick.height)
+          height: Math.max(Style.space(20), slotsFlick.visibleArea.heightRatio * trackHeight)
           radius: width / 2
           color: Color.accent
           opacity: scrollAnim.running ? 0.7 : 0.25

@@ -10,9 +10,16 @@ const popup = {}
 vm.runInNewContext(read("lib/Popup.js").replace(/^\.pragma library\s*/, ""), popup)
 
 test("keeps a popup on the screen", () => {
-  assert.equal(popup.top(200, 100, 800, 8), 200)
-  assert.equal(popup.top(780, 400, 800, 8), 392)
-  assert.equal(popup.top(780, 900, 800, 8), 8)
+  assert.equal(popup.top(200, 100, 800, 8, 0), 200)
+  assert.equal(popup.top(780, 400, 800, 8, 0), 392)
+  assert.equal(popup.top(780, 900, 800, 8, 0), 8)
+})
+
+test("keeps a popup level with its row when the dock has a gap", () => {
+  // An 800 high screen: the dock is 784 high and starts at 8.
+  assert.equal(popup.top(200, 100, 784, 8, 8), 208)
+  assert.equal(popup.top(0, 100, 784, 8, 8), 8)
+  assert.equal(popup.top(780, 400, 784, 8, 8), 392)
 })
 
 test("the keyboard selection stays inside the list", () => {

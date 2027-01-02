@@ -141,6 +141,9 @@ reload); with animations off, every transition is instant.
 | `SUPER + \` | shows the tray until its menu closes |
 | `SUPER + 1-9`, `SUPER + SHIFT + 0-9`, `SUPER + W` | shows nothing |
 
+The shown segment floats: it has the same border, corner radius and distance
+from the screen edges as the popups.
+
 An overlay disappears 1 second after the last key press. The countdown pauses
 while the pointer is over it or a menu is open.
 
