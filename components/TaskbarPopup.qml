@@ -13,6 +13,8 @@ PanelWindow {
   required property var dockWindow
   // Space the dock covers without reserving it (overlay mode).
   property real dockInset: 0
+  // Distance of the dock from the screen edges (overlay mode).
+  property real dockGap: 0
   property color background: Color.bar.background
   property real cardWidth: Style.space(220)
   property alias spacing: column.spacing
@@ -46,7 +48,7 @@ PanelWindow {
   screen: dockWindow ? dockWindow.screen : null
   anchors { right: true; top: true }
   margins.right: dockInset + Style.space(8)
-  margins.top: Popup.top(rowTop, implicitHeight, dockWindow ? dockWindow.height : 0, Style.space(8))
+  margins.top: Popup.top(rowTop, implicitHeight, dockWindow ? dockWindow.height : 0, Style.space(8), dockGap)
   implicitWidth: cardWidth
   implicitHeight: column.implicitHeight + Style.space(24)
   color: "transparent"
